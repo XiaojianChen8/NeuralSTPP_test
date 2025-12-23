@@ -1,0 +1,232 @@
+2025-12-07 20:04:51,433 - Namespace(data='earthquakes_jp', model='jumpcnf', tpp='neural', actfn='swish', tpp_actfn='softplus', hdims='64-64-64', layer_type='concat', tpp_hdims='32-32', tpp_cond=True, tpp_style='gru', share_hidden=True, solve_reverse=True, l2_attn=False, naive_hutch=False, tol=0.0001, otreg_strength=0.0001, tpp_otreg_strength=0.0001, warmup_itrs=0, num_iterations=10000, lr=0.001, momentum=0.9, weight_decay=1e-06, gradclip=10000000000.0, max_events=4000, test_bsz=32, experiment_dir='experiments', experiment_id='20251207_200450', ngpus=1, seed=0, resume=None, logfreq=10, testfreq=100, port=18375)
+2025-12-07 20:04:51,433 - Saving to experiments/jumpcnf64-64-64_concat_swish_ot0.0001_tol0.0001_neural32-32gru_softplus_ot0.0001_cond_sharehidden_rev_lr0.001_gc0_bsz4000x1_wd1e-06_s0_20251207_200450
+2025-12-07 20:04:51,446 - Found 1 CUDA devices.
+2025-12-07 20:04:51,450 - NVIDIA RTX A6000 	 Memory: 47.40GB
+2025-12-07 20:04:51,830 - 950 training examples, 50 val examples, 50 test examples
+2025-12-07 20:04:52,247 - DistributedDataParallel(
+  (module): JumpCNFSpatiotemporalModel(
+    (temporal_model): NeuralPointProcess(
+      (hidden_state_dynamics): HiddenStateODEFuncList(
+        (odefuncs): ModuleList(
+          (0): GRUHiddenStateODEFunc(
+            (dstate_net): SequentialDiffEq(
+              (layers): ModuleList(
+                (0): ConcatLinear_v2(
+                  (_layer): Linear(in_features=32, out_features=32, bias=True)
+                  (_hyper_bias): Linear(in_features=1, out_features=32, bias=False)
+                )
+                (1): ActNorm(32)
+                (2): Softplus(beta=1.0, threshold=20.0)
+                (3): ConcatLinear_v2(
+                  (_layer): Linear(in_features=32, out_features=32, bias=True)
+                  (_hyper_bias): Linear(in_features=1, out_features=32, bias=False)
+                )
+              )
+            )
+            (update_net): GRUCell(2, 32)
+          )
+        )
+      )
+      (ode_solver): TimeVariableODE(
+        method=dopri5, atol=0.0001, rtol=0.0001, energy=0.0001
+        (func): IntensityODEFunc(
+          (dstate_fn): HiddenStateODEFuncList(
+            (odefuncs): ModuleList(
+              (0): GRUHiddenStateODEFunc(
+                (dstate_net): SequentialDiffEq(
+                  (layers): ModuleList(
+                    (0): ConcatLinear_v2(
+                      (_layer): Linear(in_features=32, out_features=32, bias=True)
+                      (_hyper_bias): Linear(in_features=1, out_features=32, bias=False)
+                    )
+                    (1): ActNorm(32)
+                    (2): Softplus(beta=1.0, threshold=20.0)
+                    (3): ConcatLinear_v2(
+                      (_layer): Linear(in_features=32, out_features=32, bias=True)
+                      (_hyper_bias): Linear(in_features=1, out_features=32, bias=False)
+                    )
+                  )
+                )
+                (update_net): GRUCell(2, 32)
+              )
+            )
+          )
+          (intensity_fn): Sequential(
+            (0): Linear(in_features=16, out_features=64, bias=True)
+            (1): Softplus(beta=1.0, threshold=20.0)
+            (2): Linear(in_features=64, out_features=1, bias=True)
+          )
+        )
+      )
+    )
+    (spatial_model): JumpCNF(
+      (cnf): TimeVariableCNF(
+        method=dopri5, tol=0.0001, energy=0.0001, jacnorm=0.0001
+        (func): AuxODEFunc(
+          (func): SequentialDiffEq(
+            (layers): ModuleList(
+              (0): ConcatLinear_v2(
+                (_layer): Linear(in_features=18, out_features=64, bias=True)
+                (_hyper_bias): Linear(in_features=1, out_features=64, bias=False)
+              )
+              (1): TimeDependentSwish(
+                (beta): Sequential(
+                  (0): Linear(in_features=1, out_features=64, bias=True)
+                  (1): Softplus(beta=1.0, threshold=20.0)
+                  (2): Linear(in_features=64, out_features=64, bias=True)
+                  (3): Softplus(beta=1.0, threshold=20.0)
+                )
+              )
+              (2): ConcatLinear_v2(
+                (_layer): Linear(in_features=64, out_features=64, bias=True)
+                (_hyper_bias): Linear(in_features=1, out_features=64, bias=False)
+              )
+              (3): TimeDependentSwish(
+                (beta): Sequential(
+                  (0): Linear(in_features=1, out_features=64, bias=True)
+                  (1): Softplus(beta=1.0, threshold=20.0)
+                  (2): Linear(in_features=64, out_features=64, bias=True)
+                  (3): Softplus(beta=1.0, threshold=20.0)
+                )
+              )
+              (4): ConcatLinear_v2(
+                (_layer): Linear(in_features=64, out_features=64, bias=True)
+                (_hyper_bias): Linear(in_features=1, out_features=64, bias=False)
+              )
+              (5): TimeDependentSwish(
+                (beta): Sequential(
+                  (0): Linear(in_features=1, out_features=64, bias=True)
+                  (1): Softplus(beta=1.0, threshold=20.0)
+                  (2): Linear(in_features=64, out_features=64, bias=True)
+                  (3): Softplus(beta=1.0, threshold=20.0)
+                )
+              )
+              (6): ConcatLinear_v2(
+                (_layer): Linear(in_features=64, out_features=2, bias=True)
+                (_hyper_bias): Linear(in_features=1, out_features=2, bias=False)
+              )
+            )
+          )
+          (aux_odefunc): HiddenStateODEFuncList(
+            (odefuncs): ModuleList(
+              (0): GRUHiddenStateODEFunc(
+                (dstate_net): SequentialDiffEq(
+                  (layers): ModuleList(
+                    (0): ConcatLinear_v2(
+                      (_layer): Linear(in_features=32, out_features=32, bias=True)
+                      (_hyper_bias): Linear(in_features=1, out_features=32, bias=False)
+                    )
+                    (1): ActNorm(32)
+                    (2): Softplus(beta=1.0, threshold=20.0)
+                    (3): ConcatLinear_v2(
+                      (_layer): Linear(in_features=32, out_features=32, bias=True)
+                      (_hyper_bias): Linear(in_features=1, out_features=32, bias=False)
+                    )
+                  )
+                )
+                (update_net): GRUCell(2, 32)
+              )
+            )
+          )
+        )
+      )
+      (inst_flow): HypernetworkRadialFlow(
+        (radial_flows): ModuleList(
+          (0-3): 4 x RadialFlow()
+        )
+        (hypernet): Sequential(
+          (0): Linear(in_features=19, out_features=128, bias=True)
+          (1): ReLU(inplace=True)
+          (2): Linear(in_features=128, out_features=128, bias=True)
+          (3): ReLU(inplace=True)
+          (4): Linear(in_features=128, out_features=16, bias=True)
+        )
+      )
+    )
+  )
+)
+2025-12-07 20:04:52,259 - Traceback (most recent call last):
+  File "/home/user1002/research/reproduce/NeuralSTPP_test/neural_stpp-main/train_stpp_ori.py", line 145, in main
+    _main(rank, world_size, args, savepath, logger)
+  File "/home/user1002/research/reproduce/NeuralSTPP_test/neural_stpp-main/train_stpp_ori.py", line 357, in _main
+    space_loglik, time_loglik = model(event_times, spatial_locations, input_mask, t0, t1)
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user1002/anaconda3/envs/DL251126_torchdiffeq/lib/python3.11/site-packages/torch/nn/modules/module.py", line 1736, in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user1002/anaconda3/envs/DL251126_torchdiffeq/lib/python3.11/site-packages/torch/nn/modules/module.py", line 1747, in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user1002/anaconda3/envs/DL251126_torchdiffeq/lib/python3.11/site-packages/torch/nn/parallel/distributed.py", line 1643, in forward
+    else self._run_ddp_forward(*inputs, **kwargs)
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user1002/anaconda3/envs/DL251126_torchdiffeq/lib/python3.11/site-packages/torch/nn/parallel/distributed.py", line 1459, in _run_ddp_forward
+    return self.module(*inputs, **kwargs)  # type: ignore[index]
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user1002/anaconda3/envs/DL251126_torchdiffeq/lib/python3.11/site-packages/torch/nn/modules/module.py", line 1736, in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user1002/anaconda3/envs/DL251126_torchdiffeq/lib/python3.11/site-packages/torch/nn/modules/module.py", line 1747, in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user1002/research/reproduce/NeuralSTPP_test/neural_stpp-main/models/spatiotemporal.py", line 159, in forward
+    intensities, Lambda, hidden_states = self.temporal_model.integrate_lambda(event_times, spatial_locations, input_mask, t0, t1)
+                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user1002/research/reproduce/NeuralSTPP_test/neural_stpp-main/models/temporal/neural.py", line 355, in integrate_lambda
+    N, T = event_times.shape
+           ^^^^^^^^^^^^^^^^^
+  File "/home/user1002/anaconda3/envs/DL251126_torchdiffeq/lib/python3.11/site-packages/torch/nn/modules/module.py", line 1931, in __getattr__
+    raise AttributeError(
+AttributeError: 'NeuralPointProcess' object has no attribute 'shape'
+
+2025-12-07 20:04:52,653 - Traceback (most recent call last):
+  File "/home/user1002/research/reproduce/NeuralSTPP_test/neural_stpp-main/train_stpp_ori.py", line 539, in <module>
+    mp.spawn(main,
+  File "/home/user1002/anaconda3/envs/DL251126_torchdiffeq/lib/python3.11/site-packages/torch/multiprocessing/spawn.py", line 328, in spawn
+    return start_processes(fn, args, nprocs, join, daemon, start_method="spawn")
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user1002/anaconda3/envs/DL251126_torchdiffeq/lib/python3.11/site-packages/torch/multiprocessing/spawn.py", line 284, in start_processes
+    while not context.join():
+              ^^^^^^^^^^^^^^
+  File "/home/user1002/anaconda3/envs/DL251126_torchdiffeq/lib/python3.11/site-packages/torch/multiprocessing/spawn.py", line 203, in join
+    raise ProcessRaisedException(msg, error_index, failed_process.pid)
+torch.multiprocessing.spawn.ProcessRaisedException: 
+
+-- Process 0 terminated with the following error:
+Traceback (most recent call last):
+  File "/home/user1002/anaconda3/envs/DL251126_torchdiffeq/lib/python3.11/site-packages/torch/multiprocessing/spawn.py", line 90, in _wrap
+    fn(i, *args)
+  File "/home/user1002/research/reproduce/NeuralSTPP_test/neural_stpp-main/train_stpp_ori.py", line 145, in main
+    _main(rank, world_size, args, savepath, logger)
+  File "/home/user1002/research/reproduce/NeuralSTPP_test/neural_stpp-main/train_stpp_ori.py", line 357, in _main
+    space_loglik, time_loglik = model(event_times, spatial_locations, input_mask, t0, t1)
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user1002/anaconda3/envs/DL251126_torchdiffeq/lib/python3.11/site-packages/torch/nn/modules/module.py", line 1736, in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user1002/anaconda3/envs/DL251126_torchdiffeq/lib/python3.11/site-packages/torch/nn/modules/module.py", line 1747, in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user1002/anaconda3/envs/DL251126_torchdiffeq/lib/python3.11/site-packages/torch/nn/parallel/distributed.py", line 1643, in forward
+    else self._run_ddp_forward(*inputs, **kwargs)
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user1002/anaconda3/envs/DL251126_torchdiffeq/lib/python3.11/site-packages/torch/nn/parallel/distributed.py", line 1459, in _run_ddp_forward
+    return self.module(*inputs, **kwargs)  # type: ignore[index]
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user1002/anaconda3/envs/DL251126_torchdiffeq/lib/python3.11/site-packages/torch/nn/modules/module.py", line 1736, in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user1002/anaconda3/envs/DL251126_torchdiffeq/lib/python3.11/site-packages/torch/nn/modules/module.py", line 1747, in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user1002/research/reproduce/NeuralSTPP_test/neural_stpp-main/models/spatiotemporal.py", line 159, in forward
+    intensities, Lambda, hidden_states = self.temporal_model.integrate_lambda(event_times, spatial_locations, input_mask, t0, t1)
+                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user1002/research/reproduce/NeuralSTPP_test/neural_stpp-main/models/temporal/neural.py", line 355, in integrate_lambda
+    N, T = event_times.shape
+           ^^^^^^^^^^^^^^^^^
+  File "/home/user1002/anaconda3/envs/DL251126_torchdiffeq/lib/python3.11/site-packages/torch/nn/modules/module.py", line 1931, in __getattr__
+    raise AttributeError(
+AttributeError: 'NeuralPointProcess' object has no attribute 'shape'
+
+

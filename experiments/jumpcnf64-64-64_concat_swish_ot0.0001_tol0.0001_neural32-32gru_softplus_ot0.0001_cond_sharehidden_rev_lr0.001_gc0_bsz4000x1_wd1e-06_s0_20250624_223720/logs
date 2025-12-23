@@ -1,0 +1,50 @@
+2025-06-24 22:37:21,453 - Namespace(actfn='swish', data='earthquakes_jp', experiment_dir='experiments', experiment_id='20250624_223720', gradclip=10000000000.0, hdims='64-64-64', l2_attn=False, layer_type='concat', logfreq=10, lr=0.001, max_events=4000, model='jumpcnf', momentum=0.9, naive_hutch=False, ngpus=1, num_iterations=10000, otreg_strength=0.0001, port=15903, resume=None, seed=0, share_hidden=True, solve_reverse=True, test_bsz=32, testfreq=100, tol=0.0001, tpp='neural', tpp_actfn='softplus', tpp_cond=True, tpp_hdims='32-32', tpp_otreg_strength=0.0001, tpp_style='gru', warmup_itrs=0, weight_decay=1e-06)
+2025-06-24 22:37:21,453 - Saving to experiments/jumpcnf64-64-64_concat_swish_ot0.0001_tol0.0001_neural32-32gru_softplus_ot0.0001_cond_sharehidden_rev_lr0.001_gc0_bsz4000x1_wd1e-06_s0_20250624_223720
+2025-06-24 22:37:21,454 - WARNING: Using device cpu
+2025-06-24 22:37:22,102 - Traceback (most recent call last):
+  File "/Users/chenxiaojian/Desktop/research/reproduction/NeuralSTPP_test/neural_stpp-main/datasets.py", line 38, in batch_by_size
+    from data_utils_fast import batch_by_size_fast
+ModuleNotFoundError: No module named 'data_utils_fast'
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/Users/chenxiaojian/Desktop/research/reproduction/NeuralSTPP_test/neural_stpp-main/train_stpp.py", line 145, in main
+    _main(rank, world_size, args, savepath, logger)
+  File "/Users/chenxiaojian/Desktop/research/reproduction/NeuralSTPP_test/neural_stpp-main/train_stpp.py", line 187, in _main
+    batch_sampler=train_set.batch_by_size(args.max_events),
+  File "/Users/chenxiaojian/Desktop/research/reproduction/NeuralSTPP_test/neural_stpp-main/datasets.py", line 40, in batch_by_size
+    raise ImportError('Please run `python setup.py build_ext --inplace`')
+ImportError: Please run `python setup.py build_ext --inplace`
+
+2025-06-24 22:37:22,279 - Traceback (most recent call last):
+  File "train_stpp.py", line 542, in <module>
+    join=True)
+  File "/Users/chenxiaojian/opt/anaconda3/envs/transformer_2_ODE2/lib/python3.7/site-packages/torch/multiprocessing/spawn.py", line 240, in spawn
+    return start_processes(fn, args, nprocs, join, daemon, start_method='spawn')
+  File "/Users/chenxiaojian/opt/anaconda3/envs/transformer_2_ODE2/lib/python3.7/site-packages/torch/multiprocessing/spawn.py", line 198, in start_processes
+    while not context.join():
+  File "/Users/chenxiaojian/opt/anaconda3/envs/transformer_2_ODE2/lib/python3.7/site-packages/torch/multiprocessing/spawn.py", line 160, in join
+    raise ProcessRaisedException(msg, error_index, failed_process.pid)
+torch.multiprocessing.spawn.ProcessRaisedException: 
+
+-- Process 0 terminated with the following error:
+Traceback (most recent call last):
+  File "/Users/chenxiaojian/Desktop/research/reproduction/NeuralSTPP_test/neural_stpp-main/datasets.py", line 38, in batch_by_size
+    from data_utils_fast import batch_by_size_fast
+ModuleNotFoundError: No module named 'data_utils_fast'
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/Users/chenxiaojian/opt/anaconda3/envs/transformer_2_ODE2/lib/python3.7/site-packages/torch/multiprocessing/spawn.py", line 69, in _wrap
+    fn(i, *args)
+  File "/Users/chenxiaojian/Desktop/research/reproduction/NeuralSTPP_test/neural_stpp-main/train_stpp.py", line 145, in main
+    _main(rank, world_size, args, savepath, logger)
+  File "/Users/chenxiaojian/Desktop/research/reproduction/NeuralSTPP_test/neural_stpp-main/train_stpp.py", line 187, in _main
+    batch_sampler=train_set.batch_by_size(args.max_events),
+  File "/Users/chenxiaojian/Desktop/research/reproduction/NeuralSTPP_test/neural_stpp-main/datasets.py", line 40, in batch_by_size
+    raise ImportError('Please run `python setup.py build_ext --inplace`')
+ImportError: Please run `python setup.py build_ext --inplace`
+
+

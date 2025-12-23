@@ -1,0 +1,26 @@
+2025-06-24 22:31:08,102 - Traceback (most recent call last):
+  File "train_stpp.py", line 540, in <module>
+    join=True)
+  File "/Users/chenxiaojian/opt/anaconda3/envs/transformer_2_ODE2/lib/python3.7/site-packages/torch/multiprocessing/spawn.py", line 240, in spawn
+    return start_processes(fn, args, nprocs, join, daemon, start_method='spawn')
+  File "/Users/chenxiaojian/opt/anaconda3/envs/transformer_2_ODE2/lib/python3.7/site-packages/torch/multiprocessing/spawn.py", line 198, in start_processes
+    while not context.join():
+  File "/Users/chenxiaojian/opt/anaconda3/envs/transformer_2_ODE2/lib/python3.7/site-packages/torch/multiprocessing/spawn.py", line 160, in join
+    raise ProcessRaisedException(msg, error_index, failed_process.pid)
+torch.multiprocessing.spawn.ProcessRaisedException: 
+
+-- Process 0 terminated with the following error:
+Traceback (most recent call last):
+  File "/Users/chenxiaojian/opt/anaconda3/envs/transformer_2_ODE2/lib/python3.7/site-packages/torch/multiprocessing/spawn.py", line 69, in _wrap
+    fn(i, *args)
+  File "/Users/chenxiaojian/Desktop/research/reproduction/NeuralSTPP_test/neural_stpp-main/train_stpp.py", line 135, in main
+    setup(rank, world_size, args.port)
+  File "/Users/chenxiaojian/Desktop/research/reproduction/NeuralSTPP_test/neural_stpp-main/train_stpp.py", line 40, in setup
+    dist.init_process_group("nccl", rank=rank, world_size=world_size, timeout=datetime.timedelta(minutes=30))
+  File "/Users/chenxiaojian/opt/anaconda3/envs/transformer_2_ODE2/lib/python3.7/site-packages/torch/distributed/distributed_c10d.py", line 610, in init_process_group
+    timeout=timeout,
+  File "/Users/chenxiaojian/opt/anaconda3/envs/transformer_2_ODE2/lib/python3.7/site-packages/torch/distributed/distributed_c10d.py", line 727, in _new_process_group_helper
+    raise RuntimeError("Distributed package doesn't have NCCL " "built in")
+RuntimeError: Distributed package doesn't have NCCL built in
+
+
