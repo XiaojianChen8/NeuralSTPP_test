@@ -45,96 +45,19 @@ class JumpCNF(nn.Module):
         super().__init__()
 
         self.aux_dim = aux_dim
+        func = build_fc_odefunc(dim + self.aux_dim, hidden_dims, out_dim=dim, nonzero_dim=dim, layer_type=layer_type, actfn=actfn, zero_init=zero_init)
 
-        # --------------------------------------
-        # 构造空间流的向量场函数 f(x, h, t)
-        # - 对应论文中公式 (16) 右边的 f(t, x_t, h_t)
-        # - 输入维度为 dim + aux_dim，即 x(t) 与辅助状态 h(t) 的拼接
-        # --------------------------------------
-        func = build_fc_odefunc(
-            dim + self.aux_dim,      # 输入拼接向量 [x(t); h(t)]
-            hidden_dims, 
-            out_dim=dim,             # 输出维度为 dx/dt，等于 x 的维度
-            nonzero_dim=dim,         # 前 dim 个维度为主输入，aux_dim 对应辅助项
-            layer_type=layer_type, 
-            actfn=actfn, 
-            zero_init=zero_init
-        )
-
-        # --------------------------------------
-        # 若启用辅助状态维度（aux_dim > 0），则同时建模 dh/dt
-        # - 通过 AuxODEFunc 实现联合建模：
-        #     输入为 [x; h]，输出为 [dx/dt; dh/dt]
-        #     其中：
-        #         dx/dt = f(t, x, h)，由 build_fc_odefunc 构造（对应论文公式 (16) 右边）
-        #         dh/dt = aux_odefunc(t, h)
-        # - h(t) 为时间模块生成的隐藏状态向量，维度一般为 128
-        # - 空间建模中通常只取前一半维度（如 64）作为 h(t) 的空间条件项（aux_dim）
-        #
-        # 🔁 关于 h(t) 的两种处理方式：
-        #   ✅ 若 aux_odefunc = self.temporal_model.hidden_state_dynamics：
-        #       ⇒ 则 h(t) 在空间积分过程中会继续动态演化（dh/dt ≠ 0）
-        #       ⇒ 这是“动态 h(t)”，实现空间与时间的联合建模
-        #
-        #   ✅ 若 aux_odefunc = zero_diffeq：
-        #       ⇒ 则 dh/dt = 0，即 h(t) 保持不变
-        #       ⇒ 这时 h(t) 视为静态条件，仅作为输入拼接到 x(t) 之后
-        #       ⇒ 常用于简化模型或 ablation 分析
-        #
-        # 🚨 注意：
-        # - 空间建模中所使用的 h(t) 始终来源于时间模块
-        # - 两者共享同一个 h(t)，但空间部分仅使用其一部分且可选更新
-        # --------------------------------------
         if self.aux_dim > 0:
             assert aux_odefunc is not None
             odefunc = AuxODEFunc(func, dim, aux_dim, aux_odefunc, self.time_offset)
         else:
             odefunc = func
 
-
         assert isinstance(odefunc, nn.Module)
 
-        # -----------------------------------------
-        # 🔄 CNF 模块初始化（连续流建模）：
-        # -----------------------------------------
-        # - 构建 CNF（Continuous Normalizing Flow）模块，用于建模事件间的连续空间演化：
-        #     对应公式 (16)：dx/dt = f(t, x, h)
-        # - 使用的是 TimeVariableCNF，支持每个样本不同的时间区间 [t0, t1]
-        # - 初始化阶段仅注册模型结构，不执行积分运算
-        # - 实际计算通过 .integrate(t0, t1, x, logpx) 调用完成，
-        #   并自动将 dummy 时间 [0, 1] 映射到真实区间 [t0, t1]
-        # - 正则项 energy_regularization / jacnorm_regularization 控制能量约束与雅可比范数
-        self.cnf = TimeVariableCNF(
-            odefunc,                     # 动力学函数 f(t, x, h)（可能包含 dh/dt）
-            dim,                         # 主变量（如 x）的维度
-            tol=tol,                     # ODE 解算器的精度容差
-            method="dopri5",             # 使用的积分方法（经典 Runge-Kutta）
-            energy_regularization=otreg_strength,   # 能量正则项（可选）
-            jacnorm_regularization=otreg_strength   # 雅可比正则项（可选）
-        )
+        self.cnf = TimeVariableCNF(odefunc, dim, tol=tol, method="dopri5", energy_regularization=otreg_strength, jacnorm_regularization=otreg_strength)
 
-        # -----------------------------------------
-        # ⚡️ InstFlow 模块初始化（瞬时跳跃建模）：
-        # -----------------------------------------
-        # - 建模 jump 类型的变换：x_i+1 ← inst_flow(x_i+1-, t_i+1)
-        # - 使用条件径向流（Radial Flow），条件变量为 [t, x, h] 的拼接
-        # - cond_dim = 1 (时间) + dim (空间状态) + aux_dim (辅助状态维度)
-        # - 模型支持多个流（nflows=4），增强表达能力
-        self.inst_flow = flow_layers.HypernetworkRadialFlow(
-            dim,                         # 输入/输出空间维度
-            cond_dim=1 + dim + aux_dim, # 条件输入维度（t, x, h）
-            nflows=4                     # 使用的流个数
-        )
-
-        # =========================================================
-        # 🔄 两者协同的完整流程（时序）：
-        # ---------------------------------------------------------
-        # 连续流动：
-        #     x_{i+1-} = CNF.integrate(x_i, t_i → t_{i+1})
-        # 瞬时跳跃：
-        #     x_{i+1}  ← inst_flow(x_{i+1-}, t_{i+1})
-        # =========================================================
-
+        self.inst_flow = flow_layers.HypernetworkRadialFlow(dim, cond_dim=1 + dim + aux_dim, nflows=4)
 
         self.z_mean = nn.Parameter(torch.zeros(1, dim))
         self.z_logstd = nn.Parameter(torch.zeros(1, dim))
@@ -145,20 +68,17 @@ class JumpCNF(nn.Module):
     def _cond_logliks(self, event_times, spatial_locations, input_mask=None, aux_state=None):
         """
         Args:
-            event_times: (N, T) — 每个样本的事件时间序列
-            spatial_locations: (N, T, D) — 每个事件对应的空间位置
-            input_mask: (N, T) — 指示哪些事件是有效的（1 表示有效）
-            aux_state: (N, T, D_a) — 辅助隐藏状态（如 h(t)），可选
+            event_times: (N, T)
+            spatial_locations: (N, T, D)
+            input_mask: (N, T) or None
+            aux_state: (N, T, D_a)
 
         Returns:
-            logpx: (N, T) — 每个空间事件的条件 log 概率 log p(x_i | t_i, h_i)
+            A tensor of shape (N, T) containing the conditional log probabilities.
         """
 
-        # -----------------------------
-        # 1. 输入校验与默认值处理
-        # -----------------------------
         if input_mask is None:
-            input_mask = torch.ones_like(event_times)  # 若无 mask，则全部视为有效事件
+            input_mask = torch.ones_like(event_times)
 
         assert event_times.shape == input_mask.shape
         assert event_times.shape[:2] == spatial_locations.shape[:2]
@@ -166,82 +86,93 @@ class JumpCNF(nn.Module):
             assert event_times.shape[:2] == aux_state.shape[:2]
 
         N, T, D = spatial_locations.shape
-        self.cnf.nfe = 0  # 重置 CNF 中的函数调用次数计数器
-        input_mask = input_mask.bool()  # 显式转为布尔类型
+        self.cnf.nfe = 0
 
-        # -----------------------------
-        # 2. 时间偏移处理（加上 offset）
-        # -----------------------------
+        input_mask = input_mask.bool()
+
         if aux_state is not None:
-            aux_state = aux_state  # 占位，兼容接口
+            aux_state = aux_state
 
-        event_times = self.time_offset + event_times  # 所有事件时间整体右移（解决积分中 t=0 问题）
-        event_times = torch.cat([torch.zeros(N, 1).to(event_times), event_times], dim=1)  # 加入起始时间 t₀=0
-        input_mask = torch.cat([torch.ones(N, 1).to(input_mask), input_mask], dim=1)      # mask 同步插入 t₀=0
+        # =========================================================================
+        # 步骤 1: 时间轴平移 (Time Shifting)
+        # =========================================================================
+        # 操作：将物理时间 t 整体向右平移一个偏移量 (默认为 2.0)。
+        # 意义：强制 ODE 求解器在远离零点 (t >= 2.0) 的正区间内工作，
+        #      防止神经网络在 t=0 附近出现梯度消失或数值震荡。
+        # 注意：后续在 AuxODEFunc 内部调用时间模型时，会执行 `t - time_offset` 还原回物理时间。
+        event_times = self.time_offset + event_times
+        # =========================================================================
+        # 步骤 2: 构造“预热”起点 (Prepend Zero for Warm-up)
+        # =========================================================================
+        # 操作：在平移后的时间序列前，拼接一个 0.0。
+        #       拼接后的序列变为：[0.0, 2.0+t1, 2.0+t2, ..., 2.0+tn]
+        #
+        # 核心机制解析：
+        # 1. 制造“虚空”行程 (The Gap [0.0, 2.0]):
+        #    ODE 求解器将从 t=0.0 (ODE时间) 积分到 t=2.0 (物理起始点)。
+        #    在此期间没有观测数据，完全依靠 ODE 动力学方程演化。
+        #
+        # 2. 隐状态软启动 (Hidden State Soft Initialization):
+        #    - 在 t=0.0 时，隐状态 h 初始化为全 0 向量 (Zero Initialization)。
+        #    - 在 t=0.0 -> 2.0 期间，h 从全 0 逐渐演化为一个“非零且符合动力学规律”的状态。
+        #    - 当到达 t=2.0 (即物理时刻 0) 时，模型获得了一个自适应的初始状态 h_0，
+        #      而非僵硬地强制使用全 0 向量开始处理真实数据。
+        event_times = torch.cat([torch.zeros(N, 1).to(event_times), event_times], dim=1)  # (N, 1 + T)
 
-        # -----------------------------
-        # 3. 反向序列积分（从最后一个事件向前推）。反向积分求概率是CNF中的理论。
-        # -----------------------------
+        # 对应补充了冷启动部分
+        input_mask = torch.cat([torch.ones(N, 1).to(input_mask), input_mask], dim=1)
+
         for i in range(T):
-            # 3.1 构建积分区间 [t0, t1]
-            # - 要求该段前后两个时间点都有效，才执行积分
+
+            # Mask out the integration if either t0 or t1 has input_mask == 0.
             t0 = event_times[:, -i - 1].mul(input_mask[:, -i - 1]).mul(input_mask[:, -i - 2]).reshape(N, 1).expand(N, i + 1).reshape(-1)
             t1 = event_times[:, -i - 2].mul(input_mask[:, -i - 1]).mul(input_mask[:, -i - 2]).reshape(N, 1).expand(N, i + 1).reshape(-1)
 
-            # 3.2 初始化当前积分段的状态（位置 xs 和 log 概率 dlogps）
             if i == 0:
                 xs = spatial_locations[:, -1].reshape(N, 1, D)
                 dlogps = torch.zeros(N, 1).to(xs)
             else:
-                xs = torch.cat([spatial_locations[:, -i - 1].reshape(N, 1, D), xs], dim=1)
-                dlogps = torch.cat([torch.zeros(N, 1).to(xs), dlogps], dim=1)
+                xs = torch.cat([
+                    spatial_locations[:, -i - 1].reshape(N, 1, D),
+                    xs,
+                ], dim=1)
+                dlogps = torch.cat([
+                    torch.zeros(N, 1).to(xs),
+                    dlogps,
+                ], dim=1)
 
             xs = xs.reshape(-1, D)
             dlogps = dlogps.reshape(-1)
 
-            # 3.3 拼接辅助状态（如 h）并构造归一化函数（可选）
             norm_fn = None
             if aux_state is not None:
                 D_a = aux_state.shape[-1]
                 auxs = aux_state[:, -i - 1:, :].expand(N, i + 1, D_a).reshape(-1, D_a)
                 inputs = [xs, auxs]
                 norm_fn = max_rms_norm([a.shape for a in inputs])
-                xs = torch.cat(inputs, dim=1)  # 输入变为 [x, h]
+                xs = torch.cat(inputs, dim=1)
+            
+            # 1. 连续流模块：负责事件间隔期间的平滑演化
+            xs, dlogps = self.cnf.integrate(t0, t1, xs, dlogps, method="dopri5" if i < T - 1 and self.training else "dopri5", norm=norm_fn)
 
-            # 3.4 使用 CNF 积分 [t0 → t1]：流动变换 + 累加对数雅可比项
-            xs, dlogps = self.cnf.integrate(
-                t0, t1, xs, dlogps,
-                method="dopri5" if i < T - 1 and self.training else "dopri5",
-                norm=norm_fn
-            )
+            xs, auxs = xs[:, :D], xs[:, D:]
 
-            xs, auxs = xs[:, :D], xs[:, D:]  # 拆分出积分后的位置与辅助变量
-
-            # 3.5 如果当前不是第一段，还要加上瞬时跳跃流
+            # Apply instantaneous flow
             if i < T - 1:
                 obs_x = spatial_locations[:, -i - 2].reshape(N, 1, D).expand(N, i + 1, D).reshape(-1, D)
                 obs_t = event_times[:, -i - 2].reshape(N, 1).expand(N, i + 1).reshape(-1, 1)
-                cond = torch.cat([obs_t, obs_x, auxs[:, -self.aux_dim:]], dim=1)  # 输入给 inst_flow 的条件变量
+                cond = torch.cat([obs_t, obs_x, auxs[:, -self.aux_dim:]], dim=1)  # (N * (i + 1), 1 + D + D_a)
                 xs, dlogps = self.inst_flow(xs, logpx=dlogps, cond=cond)
 
-            # 3.6 恢复批量结构，mask 无效位置为 0
             xs = xs.reshape(N, i + 1, D)
             dlogps = dlogps.reshape(N, i + 1)
             dlogps = torch.where(input_mask[:, -i - 1:], dlogps, torch.zeros_like(dlogps))
 
-        # -----------------------------
-        # 4. 对积分结果执行标准正态 log 概率（用于复原 loss）
-        # -----------------------------
-        logpz = gaussian_loglik(xs, self.z_mean.expand_as(xs), self.z_logstd.expand_as(xs)).sum(-1)  # 对每个位置计算 log p(z)
-        logpx = logpz - dlogps  # 利用流的可逆性转换回来：log p(x) = log p(z) - log|detJ|
+        logpz = gaussian_loglik(xs, self.z_mean.expand_as(xs), self.z_logstd.expand_as(xs)).sum(-1)  # (N, T)
+        logpx = logpz - dlogps
 
-        # -----------------------------
-        # 5. 最终输出：仅保留有效事件部分
-        # -----------------------------
         return torch.where(input_mask[:, 1:], logpx, torch.zeros_like(logpx))
 
-    # 该函数提供了“给定时间 t 和上下文条件（如 h(t)）下，空间位置 x 的 log 概率密度”，作为模型在推理时计算空间部分似然的接口。
-    # 在训练时候，应该是没有用到这部分。训练用了上面的CNF部分。
     def spatial_conditional_logprob_fn(self, t, event_times, spatial_locations, aux_state=None):
         """
         Args:
@@ -272,45 +203,31 @@ class JumpCNF(nn.Module):
 
     def vector_field_fn(self, t, event_times, spatial_locations, aux_state=None):
         """
-        构造一个时间 t 下的向量场函数 vecfield_fn，用于描述在隐变量空间中的 dx/dt。
-
         Args:
-            t: scalar，当前时间点（标量）
-            event_times: (T,) 历史事件时间序列
-            spatial_locations: (T, D) 历史事件的空间位置序列
-            aux_state: (T + 1, D_a) 每个时间点对应的辅助状态（如 h(t)），通常来源于 temporal 模块
+            t: scalar
+            event_times: (T,)
+            spatial_locations: (T, D)
+            aux_state: (T + 1, D_a)
 
-        Returns:
-            vecfield_fn: 函数形式，接受一个位置向量 (N, D)，输出该位置在时间 t 上的向量场值 dx/dt，shape 为 (N, D)
-
-        说明：
-        - 此函数输出的是一个“函数对象”vecfield_fn(t)，便于外部评估某时刻下，任意点的瞬时速度。
-        - 核心用途是为 ODE 解算器（如 torchdiffeq）提供动力系统的定义：dx/dt = f(t, x)
-        - 若提供 aux_state，则 f 还依赖于 h(t)，即 dx/dt = f(t, x, h(t))，是 CNF 中联合建模的扩展形式。
-
-        ✅ 关键点：这是在“隐变量空间”上建模的流动，而非直接建模观测空间的 dx/dt。
-        - spatial_locations 是原始观测位置，vecfield_fn 实际作用在其 latent 映射后的 x 上；
-        - 这个向量场描述了隐变量空间中样本如何随时间移动，从而间接控制其概率密度变化；
-        - 这是 CNF（连续归一化流）的核心思想，通过学习 dx/dt 实现可逆的密度变换。
+        Returns a function that takes locations (N, D) and returns the (N, D) vector field at time t.
         """
 
         T, D = spatial_locations.shape
 
         def vecfield_fn(s):
-            bsz = s.shape[0]  # 输入位置个数（N）
+            bsz = s.shape[0]
 
             xs = s.reshape(bsz, D)
             if aux_state is not None:
                 D_a = aux_state.shape[-1]
-                auxs = aux_state[-1, :].reshape(1, D_a).expand(bsz, D_a)  # 使用最后一个 h(t)
+                auxs = aux_state[-1, :].reshape(1, D_a).expand(bsz, D_a)
                 inputs = [xs, auxs]
                 xs = torch.cat(inputs, dim=1)
 
-            dx = self.cnf.func(t, xs)[:, :D]  # 只取前 D 维作为 dx/dt
+            dx = self.cnf.func(t, xs)[:, :D]
             return dx
 
         return vecfield_fn
-
 
 
 def gaussian_loglik(z, mean, log_std):

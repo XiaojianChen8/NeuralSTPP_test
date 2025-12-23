@@ -35,18 +35,24 @@ class HyperLinear(nn.Module):
         return F.linear(x, w, b)
 
 
+
 class IgnoreLinear(nn.Module):
+    # 数学表达：y=Wx+b
+    # 功能：这一层完全忽略传入的时间 t。网络的输出只取决于当前的状态 x。
+    # 物理意义：无论现在是第 1 秒还是第 100 秒，只要状态 x 一样，输出（变化率）就一样。系统的演化规则不随时间改变。
     def __init__(self, dim_in, dim_out):
+        # ... 初始化标准线性层 ...
         super(IgnoreLinear, self).__init__()
         self._layer = nn.Linear(dim_in, dim_out)
 
     def forward(self, t, x):
+        # 注意：这里虽然接收了参数 t，但完全没用它
         return self._layer(x)
 
 
 class ConcatLinear(nn.Module):
     def __init__(self, dim_in, dim_out):
-        super(ConcatLinear, self).__init__() ## 调用 nn.Module 的构造函数，注册模块，启用参数跟踪等
+        super(ConcatLinear, self).__init__()
         self._layer = nn.Linear(dim_in + 1, dim_out)
 
     def forward(self, t, x):
@@ -56,13 +62,19 @@ class ConcatLinear(nn.Module):
 
 
 class ConcatLinear_v2(nn.Module):
+# 数学表达：y=W_x*x+W_t*t+b 
+# 功能：这一层显式地使用了时间 t。它通过一个独立的线性变换将时间 t 映射为偏置项，叠加到状态变换的结果上。
+# 物理意义：系统的演化规则随时间而变。即便状态 x 完全静止，随着时间 t 的流逝，输出也会变化。
     def __init__(self, dim_in, dim_out):
         super(ConcatLinear_v2, self).__init__()
+        # ... 初始化标准线性层处理 x ...
         self._layer = nn.Linear(dim_in, dim_out)
+        # ... 初始化额外的线性层处理 t，无偏置，权重初始化为0 ...
         self._hyper_bias = nn.Linear(1, dim_out, bias=False)
         self._hyper_bias.weight.data.fill_(0.0)
 
     def forward(self, t, x):
+        # 数学表达：y = W_x * x + W_t * t + b
         return self._layer(x) + self._hyper_bias(t.view(-1, 1))
 
 
@@ -168,7 +180,7 @@ class ConcatConv2d(nn.Module):
 
 class ConcatConv2d_v2(nn.Module):
     def __init__(self, dim_in, dim_out, ksize=3, stride=1, padding=0, dilation=1, groups=1, bias=True, transpose=False):
-        super(ConcatConv2d, self).__init__()
+        super(ConcatConv2d_v2, self).__init__()
         module = nn.ConvTranspose2d if transpose else nn.Conv2d
         self._layer = module(
             dim_in, dim_out, kernel_size=ksize, stride=stride, padding=padding, dilation=dilation, groups=groups,

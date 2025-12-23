@@ -199,81 +199,30 @@ LAYERTYPES = {
 }
 
 
-
-
-def build_fc_odefunc(
-    dim=2,                     # 输入维度，通常为 x + a 的拼接维度（例如位置 x_t 与辅助状态 a_t，总维度为 dim）
-    hidden_dims=[64, 64, 64],  # 多层隐藏层的宽度，定义深度神经网络结构
-    out_dim=None,              # 输出维度，默认与 dim 相同（通常是 dx/dt 的维度）
-    nonzero_dim=None,          # 指定哪些输入维度是“有效维度”，其余辅助维的权重将被置零
-    actfn="softplus",          # 激活函数名称，支持 "softplus" 或 "swish"
-    layer_type="concatsquash", # 层类型，决定是否注入时间 t；"concatsquash" 表示每层结构为 f(x,t)=Wₓ x + Wₜ t + b
-    zero_init=True,            # 是否将最后一层参数初始化为 0，保证初始为恒等流（identity mapping）
-    actfirst=False             # 是否跳过第一层激活函数
-):
-    """
-    构建一个多层前馈神经网络结构，用于 Continuous Normalizing Flow (CNF) 的向量场建模。
-    每层均为时间感知型结构（如 ConcatSquashLinear），支持注入当前时间 t。
-
-    ⚙️ 网络结构（以 dim=10 为例）:
-    输入:    x_t + a_t （dim=10）
-                   │
-                   ▼
-    层1:    ConcatSquashLinear(10 → 64)  ← 注入时间 t
-                   │
-                   ▼
-    激活1:       Softplus
-                   │
-                   ▼
-    层2:    ConcatSquashLinear(64 → 64)  ← 注入时间 t
-                   │
-                   ▼
-    激活2:     Softplus
-                   │
-                   ▼
-    层3:    ConcatSquashLinear(64 → 64)  ← 注入时间 t
-                   │
-                   ▼
-    激活3:      Softplus
-                   │
-                   ▼
-    输出层: ConcatSquashLinear(64 → 10)  ← 注入时间 t
-                   │
-                   ▼
-    输出:         dx/dt
-
-    ✅ 每一层 ConcatSquashLinear 的形式为：
-        f(x, t) = Wₓ · x + Wₜ · t + b
-    """
-
-    # 1. 验证 layer_type 合法性，获取对应的“时间感知型”层类
+def build_fc_odefunc(dim=2, hidden_dims=[64, 64, 64], out_dim=None, nonzero_dim=None, actfn="softplus", layer_type="concatsquash",
+                     zero_init=True, actfirst=False):
     assert layer_type in LAYERTYPES.keys(), f"layer_type must be one of {LAYERTYPES.keys()} but was given {layer_type}"
     layer_fn = LAYERTYPES[layer_type]
 
-    # 2. 默认设置 nonzero_dim = dim（即所有输入维度都有效），out_dim 默认为 dim
     nonzero_dim = dim if nonzero_dim is None else nonzero_dim
     out_dim = out_dim or dim
-
-    # 3. 构建网络层结构
     if hidden_dims:
         dims = [dim] + list(hidden_dims)
         layers = []
         for d_in, d_out in zip(dims[:-1], dims[1:]):
-            layers.append(layer_fn(d_in, d_out))       # 时间感知型线性层（支持输入 t）
-            layers.append(ACTFNS[actfn](d_out))        # 激活函数（Softplus 或 Swish）
-        layers.append(layer_fn(hidden_dims[-1], out_dim))  # 输出层，不加激活
+            layers.append(layer_fn(d_in, d_out))
+            layers.append(ACTFNS[actfn](d_out))
+        layers.append(layer_fn(hidden_dims[-1], out_dim))
     else:
-        layers = [layer_fn(dim, out_dim)]  # 若无隐藏层，直接连接输入与输出
+        layers = [layer_fn(dim, out_dim)]
 
-    # 4. 如果 actfirst=True，跳过第一层激活函数
     if actfirst and len(layers) > 1:
         layers = layers[1:]
 
-    # 5. 若指定有效维度非全体，则将第一层对“辅助输入维度”的权重置零，不参与学习
     if nonzero_dim < dim:
+        # zero out weights for auxiliary inputs.
         layers[0]._layer.weight.data[:, nonzero_dim:].fill_(0)
 
-    # 6. 若开启 zero_init，将最后一层参数初始化为 0，确保 CNF 初始为恒等流（对密度扰动为 0）
     if zero_init:
         for m in layers[-1].modules():
             if isinstance(m, nn.Linear):
@@ -281,5 +230,4 @@ def build_fc_odefunc(
                 if m.bias is not None:
                     m.bias.data.fill_(0)
 
-    # 7. 返回封装好的时间微分模块，用于 CNF 中的向量场建模
     return diffeq_layers.SequentialDiffEq(*layers)

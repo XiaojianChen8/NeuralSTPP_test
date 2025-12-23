@@ -106,6 +106,13 @@ class Earthquakes(SpatioTemporalDataset):
         assert split in ["train", "val", "test"]
         self.split = split
         dataset = np.load("data/earthquakes/earthquakes_jp.npz")
+        # --- 划分策略：间隔抽样 (Interval Sampling) ---
+        # 1. 核心方法：使用稀疏、非随机的间隔抽样 (例如 [::30]) 划分 Val/Test 集。
+        #    * 目的：在序列索引/时间轴上强制创建**隔离带**(Isolation gap)。
+
+        # 2. 为什么使用间隔而非随机索引？
+        #    * 时空序列数据具有**强相关性**和**时间依赖性**，随机抽样会导致相邻、强相关的序列同时出现在训练集和测试集中。
+        #    * 这会造成**数据泄露 (Data Leakage)**，使得模型**高估**其对未来数据的真实泛化能力。
         exclude_from_train = (dataset.files[::30] + dataset.files[1::30] + dataset.files[2::30] + dataset.files[3::30]
                               + dataset.files[4::30] + dataset.files[5::30] + dataset.files[6::30] + dataset.files[7::30]
                               + dataset.files[8::30] + dataset.files[9::30] + dataset.files[10::30])
@@ -142,63 +149,23 @@ class BOLD5000(SpatioTemporalDataset):
 
 
 def spatiotemporal_events_collate_fn(data):
-    """输入：
-        data 是一个 list，每个元素是一个张量，形状为 (T, 1 + D)，
-        其中 T 是轨迹长度（每条轨迹中的事件数），1 表示事件时间戳，D 表示空间维度（如经纬度）
+    """Input is a list of tensors with shape (T, 1 + D)
+        where T may be different for each tensor.
 
-    示例：
-        假设输入是三条轨迹（每条轨迹长度不同）：
-        data = [
-            tensor([[1.0, 0.0, 0.0], [2.0, 1.0, 1.0]]),                      # 第一条轨迹，有2个事件
-            tensor([[0.5, 2.0, 2.0], [1.5, 2.2, 2.2], [2.5, 2.4, 2.4]]),    # 第二条轨迹，有3个事件
-            tensor([[3.0, 3.0, 3.0]])                                       # 第三条轨迹，有1个事件
-        ]
-
-        那么输出为：
-        event_times = 
-            tensor([
-                [1.0, 2.0, 0.0],
-                [0.5, 1.5, 2.5],
-                [3.0, 0.0, 0.0]
-            ])              # 每一行是对应轨迹的时间，右侧用0填充补齐
-        spatial_locations = 
-            tensor([
-                [[0.0, 0.0], [1.0, 1.0], [0.0, 0.0]],
-                [[2.0, 2.0], [2.2, 2.2], [2.4, 2.4]],
-                [[3.0, 3.0], [0.0, 0.0], [0.0, 0.0]]
-            ])              # 每个位置是空间坐标，补零补到相同长度
-        mask = 
-            tensor([
-                [1.0, 1.0, 0.0],
-                [1.0, 1.0, 1.0],
-                [1.0, 0.0, 0.0]
-            ])              # 1 表示真实事件，0 表示补零（padding）
-
-    返回：
-        event_times:         (N, max_T)，事件时间序列
-        spatial_locations:   (N, max_T, D)，空间坐标序列
-        mask:                (N, max_T)，有效位置掩码（padding位置为0）
+    Returns:
+        event_times: (N, max_T)
+        spatial_locations: (N, max_T, D)
+        mask: (N, max_T)
     """
     if len(data) == 0:
-        # 多卡训练时偶尔会出现空 batch
+        # Dummy batch, sometimes this occurs when using multi-GPU.
         return torch.zeros(1, 1), torch.zeros(1, 1, 2), torch.zeros(1, 1)
-    dim = data[0].shape[1]  # 每个事件的维度（时间戳 + 空间坐标）
-    lengths = [seq.shape[0] for seq in data]  # 每条轨迹的长度 T_i
-    max_len = max(lengths)  # 所有轨迹中最大长度，用于统一补齐
-    # 将每条轨迹补齐到相同长度，右侧补0，使得可以组成 batch
-    padded_seqs = [
-        torch.cat([s, torch.zeros(max_len - s.shape[0], dim).to(s)], 0)
-        if s.shape[0] != max_len else s
-        for s in data
-    ]
-    data = torch.stack(padded_seqs, dim=0)  # shape: (N, max_len, 1+D)
-    # 拆分出时间戳部分（第0列）和空间部分（第1列起）
-    event_times = data[:, :, 0]         # shape: (N, max_len)
-    spatial_locations = data[:, :, 1:]  # shape: (N, max_len, D)
-    # 构造掩码，标记哪些位置是有效事件（1），哪些是补0（0）
-    mask = torch.stack([
-        torch.cat([torch.ones(seq_len), torch.zeros(max_len - seq_len)], dim=0)
-        for seq_len in lengths
-    ])
+    dim = data[0].shape[1]
+    lengths = [seq.shape[0] for seq in data]
+    max_len = max(lengths)
+    padded_seqs = [torch.cat([s, torch.zeros(max_len - s.shape[0], dim).to(s)], 0) if s.shape[0] != max_len else s for s in data]
+    data = torch.stack(padded_seqs, dim=0)
+    event_times = data[:, :, 0]
+    spatial_locations = data[:, :, 1:]
+    mask = torch.stack([torch.cat([torch.ones(seq_len), torch.zeros(max_len - seq_len)], dim=0) for seq_len in lengths])
     return event_times, spatial_locations, mask
-

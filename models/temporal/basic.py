@@ -6,25 +6,18 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 
-# Python 2的抽象类写法, Python 3已经不推荐了
+class TemporalPointProcess(nn.Module):
+    __metaclass__ = abc.ABCMeta
 
-# class TemporalPointProcess(nn.Module):
-#     __metaclass__ = abc.ABCMeta
-
-#     @abc.abstractmethod
-#     def logprob(self, event_times, input_mask, t0, t1):
-#         """
-#         Args:
-#             event_times: (N, T)
-#             input_mask: (N, T)
-#             t0: (N,) or (1,)
-#             t1: (N,) or (1,)
-#         """
-#         raise NotImplementedError
-
-class TemporalPointProcess(nn.Module, metaclass=abc.ABCMeta):
     @abc.abstractmethod
     def logprob(self, event_times, input_mask, t0, t1):
+        """
+        Args:
+            event_times: (N, T)
+            input_mask: (N, T)
+            t0: (N,) or (1,)
+            t1: (N,) or (1,)
+        """
         raise NotImplementedError
 
 

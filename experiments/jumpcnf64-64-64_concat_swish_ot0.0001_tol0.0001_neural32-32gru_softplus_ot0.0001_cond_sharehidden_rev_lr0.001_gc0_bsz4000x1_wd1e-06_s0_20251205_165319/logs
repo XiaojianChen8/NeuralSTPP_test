@@ -1,0 +1,151 @@
+2025-12-05 16:53:20,559 - Namespace(data='earthquakes_jp', model='jumpcnf', tpp='neural', actfn='swish', tpp_actfn='softplus', hdims='64-64-64', layer_type='concat', tpp_hdims='32-32', tpp_cond=True, tpp_style='gru', share_hidden=True, solve_reverse=True, l2_attn=False, naive_hutch=False, tol=0.0001, otreg_strength=0.0001, tpp_otreg_strength=0.0001, warmup_itrs=0, num_iterations=10000, lr=0.001, momentum=0.9, weight_decay=1e-06, gradclip=10000000000.0, max_events=4000, test_bsz=32, experiment_dir='experiments', experiment_id='20251205_165319', ngpus=1, seed=0, resume=None, logfreq=10, testfreq=100, port=11464)
+2025-12-05 16:53:20,559 - Saving to experiments/jumpcnf64-64-64_concat_swish_ot0.0001_tol0.0001_neural32-32gru_softplus_ot0.0001_cond_sharehidden_rev_lr0.001_gc0_bsz4000x1_wd1e-06_s0_20251205_165319
+2025-12-05 16:53:20,574 - Found 1 CUDA devices.
+2025-12-05 16:53:20,578 - NVIDIA RTX A6000 	 Memory: 47.40GB
+2025-12-05 16:53:21,026 - 950 training examples, 50 val examples, 50 test examples
+2025-12-05 16:53:21,511 - DistributedDataParallel(
+  (module): JumpCNFSpatiotemporalModel(
+    (temporal_model): NeuralPointProcess(
+      (hidden_state_dynamics): HiddenStateODEFuncList(
+        (odefuncs): ModuleList(
+          (0): GRUHiddenStateODEFunc(
+            (dstate_net): SequentialDiffEq(
+              (layers): ModuleList(
+                (0): ConcatLinear_v2(
+                  (_layer): Linear(in_features=32, out_features=32, bias=True)
+                  (_hyper_bias): Linear(in_features=1, out_features=32, bias=False)
+                )
+                (1): ActNorm(32)
+                (2): Softplus(beta=1.0, threshold=20.0)
+                (3): ConcatLinear_v2(
+                  (_layer): Linear(in_features=32, out_features=32, bias=True)
+                  (_hyper_bias): Linear(in_features=1, out_features=32, bias=False)
+                )
+              )
+            )
+            (update_net): GRUCell(2, 32)
+          )
+        )
+      )
+      (ode_solver): TimeVariableODE(
+        method=dopri5, atol=0.0001, rtol=0.0001, energy=0.0001
+        (func): IntensityODEFunc(
+          (dstate_fn): HiddenStateODEFuncList(
+            (odefuncs): ModuleList(
+              (0): GRUHiddenStateODEFunc(
+                (dstate_net): SequentialDiffEq(
+                  (layers): ModuleList(
+                    (0): ConcatLinear_v2(
+                      (_layer): Linear(in_features=32, out_features=32, bias=True)
+                      (_hyper_bias): Linear(in_features=1, out_features=32, bias=False)
+                    )
+                    (1): ActNorm(32)
+                    (2): Softplus(beta=1.0, threshold=20.0)
+                    (3): ConcatLinear_v2(
+                      (_layer): Linear(in_features=32, out_features=32, bias=True)
+                      (_hyper_bias): Linear(in_features=1, out_features=32, bias=False)
+                    )
+                  )
+                )
+                (update_net): GRUCell(2, 32)
+              )
+            )
+          )
+          (intensity_fn): Sequential(
+            (0): Linear(in_features=16, out_features=64, bias=True)
+            (1): Softplus(beta=1.0, threshold=20.0)
+            (2): Linear(in_features=64, out_features=1, bias=True)
+          )
+        )
+      )
+    )
+    (spatial_model): JumpCNF(
+      (cnf): TimeVariableCNF(
+        method=dopri5, tol=0.0001, energy=0.0001, jacnorm=0.0001
+        (func): AuxODEFunc(
+          (func): SequentialDiffEq(
+            (layers): ModuleList(
+              (0): ConcatLinear_v2(
+                (_layer): Linear(in_features=18, out_features=64, bias=True)
+                (_hyper_bias): Linear(in_features=1, out_features=64, bias=False)
+              )
+              (1): TimeDependentSwish(
+                (beta): Sequential(
+                  (0): Linear(in_features=1, out_features=64, bias=True)
+                  (1): Softplus(beta=1.0, threshold=20.0)
+                  (2): Linear(in_features=64, out_features=64, bias=True)
+                  (3): Softplus(beta=1.0, threshold=20.0)
+                )
+              )
+              (2): ConcatLinear_v2(
+                (_layer): Linear(in_features=64, out_features=64, bias=True)
+                (_hyper_bias): Linear(in_features=1, out_features=64, bias=False)
+              )
+              (3): TimeDependentSwish(
+                (beta): Sequential(
+                  (0): Linear(in_features=1, out_features=64, bias=True)
+                  (1): Softplus(beta=1.0, threshold=20.0)
+                  (2): Linear(in_features=64, out_features=64, bias=True)
+                  (3): Softplus(beta=1.0, threshold=20.0)
+                )
+              )
+              (4): ConcatLinear_v2(
+                (_layer): Linear(in_features=64, out_features=64, bias=True)
+                (_hyper_bias): Linear(in_features=1, out_features=64, bias=False)
+              )
+              (5): TimeDependentSwish(
+                (beta): Sequential(
+                  (0): Linear(in_features=1, out_features=64, bias=True)
+                  (1): Softplus(beta=1.0, threshold=20.0)
+                  (2): Linear(in_features=64, out_features=64, bias=True)
+                  (3): Softplus(beta=1.0, threshold=20.0)
+                )
+              )
+              (6): ConcatLinear_v2(
+                (_layer): Linear(in_features=64, out_features=2, bias=True)
+                (_hyper_bias): Linear(in_features=1, out_features=2, bias=False)
+              )
+            )
+          )
+          (aux_odefunc): HiddenStateODEFuncList(
+            (odefuncs): ModuleList(
+              (0): GRUHiddenStateODEFunc(
+                (dstate_net): SequentialDiffEq(
+                  (layers): ModuleList(
+                    (0): ConcatLinear_v2(
+                      (_layer): Linear(in_features=32, out_features=32, bias=True)
+                      (_hyper_bias): Linear(in_features=1, out_features=32, bias=False)
+                    )
+                    (1): ActNorm(32)
+                    (2): Softplus(beta=1.0, threshold=20.0)
+                    (3): ConcatLinear_v2(
+                      (_layer): Linear(in_features=32, out_features=32, bias=True)
+                      (_hyper_bias): Linear(in_features=1, out_features=32, bias=False)
+                    )
+                  )
+                )
+                (update_net): GRUCell(2, 32)
+              )
+            )
+          )
+        )
+      )
+      (inst_flow): HypernetworkRadialFlow(
+        (radial_flows): ModuleList(
+          (0-3): 4 x RadialFlow()
+        )
+        (hypernet): Sequential(
+          (0): Linear(in_features=19, out_features=128, bias=True)
+          (1): ReLU(inplace=True)
+          (2): Linear(in_features=128, out_features=128, bias=True)
+          (3): ReLU(inplace=True)
+          (4): Linear(in_features=128, out_features=16, bias=True)
+        )
+      )
+    )
+  )
+)
+2025-12-05 16:53:27,057 - Iter 0 | Epoch 0 | LR 0.00100 | Time 5.5 | Temporal -6.5507(-6.5507) | Spatial -2.9967(-2.9967) | GradNorm 52.04(52.04) | NFE 2088 | Mem 1513.55 MB
+2025-12-05 16:54:02,089 - [Test] Iter 0 | Val Temporal -1.5090 | Val Spatial -2.9300 | Test Temporal -1.2704 | Test Spatial -3.8607
+2025-12-05 16:55:40,261 - Iter 10 | Epoch 0 | LR 0.00100 | Time 98.2 | Temporal -0.5448(-5.5492) | Spatial -2.7924(-2.9595) | GradNorm 18.75(49.86) | NFE 4482 | Mem 1566.80 MB
+2025-12-05 16:57:46,540 - Iter 20 | Epoch 0 | LR 0.00100 | Time 126.3 | Temporal 0.4496(-4.5571) | Spatial -2.4262(-2.9006) | GradNorm 59.08(54.88) | NFE 6396 | Mem 1631.30 MB

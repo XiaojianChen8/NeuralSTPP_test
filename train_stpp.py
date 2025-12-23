@@ -37,9 +37,7 @@ def setup(rank, world_size, port):
     os.environ['MASTER_PORT'] = str(port)
 
     # initialize the process group
-    #dist.init_process_group("nccl", rank=rank, world_size=world_size, timeout=datetime.timedelta(minutes=30))
-    #CPU版本
-    dist.init_process_group("gloo", rank=rank, world_size=world_size, timeout=datetime.timedelta(minutes=30))
+    dist.init_process_group("nccl", rank=rank, world_size=world_size, timeout=datetime.timedelta(minutes=30))
 
 
 def cleanup():
@@ -307,11 +305,8 @@ def _main(rank, world_size, args, savepath, logger):
     if rank == 0:
         ema = utils.ExponentialMovingAverage(model)
 
-    #model = DDP(model, device_ids=[rank], find_unused_parameters=True)
-    if torch.cuda.is_available():
-        model = DDP(model, device_ids=[rank], find_unused_parameters=True)
-    else:
-        model = DDP(model, find_unused_parameters=True)
+    model = DDP(model, device_ids=[rank], find_unused_parameters=True)
+
     if rank == 0:
         logger.info(model)
 

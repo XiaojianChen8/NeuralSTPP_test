@@ -11,57 +11,58 @@ from .basic import TemporalPointProcess
 
 
 class IntensityODEFunc(nn.Module):
-    """
-    IntensityODEFunc 是一个专为神经时间点过程设计的联合微分模块，
-    其作用是将强度函数 λ(t) 和隐藏状态 z(t) 的动力学建模整合为一个接口，
-    供 ODE 解算器（如 torchdiffeq.odeint）使用。
 
-    ✅ 主要目的：
-    - 定义一个符合 ODE 解算器要求的 f(t, state) 接口；
-    - 同时输出：
-        dLambda/dt = λ(z(t))        # 强度 λ(t) 的积分项；
-        dz/dt = f(z(t), t)          # 隐藏状态 z(t) 的连续演化；
-
-    ✅ 输入输出说明：
-    - 输入 state = (Lambda, z)，由 ODE solver 传入；
-    - 输出 (dLambda/dt, dz/dt)，与 state 形状对应；
-    - λ(t) 的计算基于隐藏状态的前 hdim 维，并通过 sigmoid 缩放以保证非负性与数值稳定性。
-
-    ✅ 外部依赖组件：
-    - dstate_fn：由 HiddenStateODEFuncList 提供，用于计算 dz/dt；
-    - intensity_fn：神经网络结构 λ(z)，估计当前时刻的事件强度；
-    """
-    def __init__(self, 
-                 hdim,           # int，隐藏状态 z(t) 的维度，仅前 hdim 维用于强度 λ(z) 计算
-                 dstate_fn,      # Callable(t, z) → dz/dt，隐藏状态动力学函数，由 hidden_state_dynamics 提供
-                 intensity_fn    # Callable(z) → λ，强度函数神经网络，输出 λ(z)
-                ):
+    def __init__(self, hdim, dstate_fn, intensity_fn):
+        """
+        初始化联合微分方程函数。
+        
+        参数:
+            hdim (int): 用于计算强度的核心维度 (例如 16)。
+            dstate_fn (nn.Module): 状态演化函数 (即之前的 GRUHiddenStateODEFunc)。
+                                   它负责计算 dh/dt。
+            intensity_fn (nn.Module): 强度映射网络 (MLP)。
+                                      它负责把 h(t) 映射成一个标量数值。
+        """
         super().__init__()
         self.hdim = hdim
         self.dstate_fn = dstate_fn
         self.intensity_fn = intensity_fn
-    def forward(self, 
-                t,              # float or Tensor，当前积分时间点，由 ODE solver 控制
-                state           # Tuple[Tensor, Tensor]：联合状态 (Lambda(t), z(t))
-                ):
-        # 解包联合状态
-        Lambda, tpp_state = state  # Lambda: shape [N]，z: shape [N, hdim]
-        # 计算当前 λ(z(t))，形状为 [N]（一维向量），即积分项导数 dLambda/dt
-        intensity = self.get_intensity(tpp_state).reshape(-1)
-        # 计算隐藏状态的导数 dz/dt
-        dzdt = self.dstate_fn(t, tpp_state)
-        # 返回联合微分结果 (dLambda/dt, dz/dt)
-        return intensity, dzdt
-    def get_intensity(self, 
-                      tpp_state   # Tensor [N, D]，完整隐藏状态向量
-                     ):
-        """
-        从隐藏状态中提取前 hdim 维，用于估计当前 λ(t)。
-        输出经 sigmoid 缩放，以控制数值范围和正值性：
-            λ(z) = sigmoid(Linear(z) - 2.0) * 50
-        """
-        return torch.sigmoid(self.intensity_fn(tpp_state[..., :self.hdim]) - 2.0) * 50
 
+    def forward(self, t, state):
+        """
+        [核心] 定义联合导数。
+        
+        ODE 求解器传入的 'state' 是一个元组，包含两个变量：
+        state = (Lambda, tpp_state)
+          - Lambda: 当前时刻的累积强度 (标量)。
+          - tpp_state: 当前时刻的隐藏状态 h(t) (向量)。
+        
+        返回值也是一个元组，代表这两个变量的导数：
+        return (dLambda/dt, dh/dt)
+        """
+
+        # 1. 解包当前状态
+        Lambda, tpp_state = state
+        # 2. 计算当前时刻的瞬时强度 λ(t)
+        # 根据微积分基本定理：累积强度的导数 dLambda/dt 就是瞬时强度 λ(t)。
+        intensity = self.get_intensity(tpp_state).reshape(-1)
+
+        # 3. 计算隐藏状态的导数 dh/dt
+        # 调用之前定义的 dstate_fn (如 GRUHiddenStateODEFunc.forward)
+        d_tpp_state = self.dstate_fn(t, tpp_state)
+        return intensity, d_tpp_state
+
+    def get_intensity(self, tpp_state):
+        """
+        计算瞬时强度 λ(t)。这是炼丹技巧。
+        """
+        # 1. 切片: 只取前 hdim 维 (例如前16维)
+        # 2. 映射: 通过 MLP 得到原始分数
+        # 3. 激活: 
+        #    - sigmoid: 压缩到 (0, 1)
+        #    - * 50: 扩大范围到 (0, 50)，限制了最大强度不超过 50。
+        #    - - 2.0: 偏置初始化技巧，使初始强度较小。
+        return torch.sigmoid(self.intensity_fn(tpp_state[..., :self.hdim]) - 2.0) * 50
 
 
 class SplitHiddenStateODEFunc(nn.Module):
@@ -109,20 +110,59 @@ class SimpleHiddenStateODEFunc(nn.Module):
 
 
 class GRUHiddenStateODEFunc(nn.Module):
-
+    """
+    该类定义了时间点过程（TPP）中隐藏状态 h(t) 的两种演化方式：
+    1. 连续漂移 (Continuous Drift)：在两个事件之间，由 ODE 控制自然演化。
+    2. 离散跳跃 (Discrete Jump)：在事件发生瞬间，由 GRUCell 控制突变。
+    """
     def __init__(self, dstate_net, update_net):
         super().__init__()
+        # dstate_net: 用于计算连续导数 dh/dt 的网络 (MLP)。
         self.dstate_net = dstate_net
+        # update_net: 用于计算瞬间更新 h_new 的网络 (GRUCell)。
         self.update_net = update_net
 
     def forward(self, t, tpp_state):
+        """
+        [核心功能]：定义连续时间段内的微分方程 f(t, h) = dh/dt。
+        
+        [为什么要用 forward？]
+        这是 torchdiffeq (ODE求解器) 的硬性接口要求。
+        - 求解器 (odeint) 在积分过程中，会自动调用传入 Module 的 forward 函数。
+        - 求解器会询问：“在时间点 t，状态是 tpp_state，请告诉我这一瞬间状态的变化率(导数)是多少？”
+        - 这个函数必须返回导数，以便求解器计算下一刻的状态。
+        
+        参数:
+            t: 当前时间点 (由 ODE solver 自动传入)。
+            tpp_state: 当前隐藏状态 h(t)。
+        返回:
+            dh/dt: 状态随时间的变化率。
+        """
+        # 调用 MLP 网络计算导数。
+        # 例如：状态 h 在没有事件发生时可能会自然衰减，dstate_net 就负责拟合这个衰减规律。
         return self.dstate_net(t, tpp_state)
 
     def update_state(self, t, tpp_state, cond=None):
+        """
+        [辅助功能]：定义事件发生瞬间的状态突变 (Jump)。
+        
+        [它有什么用？]
+        ODE 求解器只能处理连续变化，无法处理“突变”。
+        当一个新的地震事件到来时，我们需要暂停 ODE，手动调用这个函数来融合新信息。
+        它负责逻辑： h(t+) = GRUCell(新事件位置, h(t-))
+        
+        参数:
+            t: 事件时间 (GRUCell 本身不直接用它，但为了接口统一保留)。
+            tpp_state: 事件发生前的旧状态 h(t-)。
+            cond: 条件特征，这里指当前地震的空间坐标 (经纬度)。
+        返回:
+            h_new: 融合了新事件信息后的新状态 h(t+)。
+        """
         if cond is None:
             bsz = tpp_state.shape[0]
             cond = torch.zeros(bsz, 0).to(tpp_state)
-
+        # 使用 GRU 单元进行一次离散更新。
+        # 只有在事件发生的那一刻，才会执行这行代码。
         return self.update_net(cond, tpp_state)
 
 
@@ -147,269 +187,307 @@ class HiddenStateODEFuncList(nn.Module):
         return torch.cat(upds, dim=-1)
 
 
-# 定义神经时间点过程模型 NeuralPointProcess，用于建模事件时间序列中的 λ(t) 强度函数
-# TemporalPointProcess是抽象类, 定义logprob函数接口
+### 我现在针对earthquake数据，调用的JumpCNF来理解这个模型。备注考虑到了其中参数的设置，从而帮助我直观的理解。
+### Snippet 1指的是earthquake调用代码时候，运行的函数。见own_test_simple.ipynb
 class NeuralPointProcess(TemporalPointProcess):
 
-    # ---------- 定义支持的隐藏状态动力学模块类型 ----------
-    # 每个模块类都接收两个输入神经网络：
-    #   - dstate_net：用于建模连续演化 dz/dt 的微分网络（ODE）
-    #   - update_net：用于事件跳跃时刻的状态更新 z 的网络
-    # 每种类型对应不同的 forward/update_state 实现风格：
-
     dynamics_dict = {
-        # split：将隐藏状态 z 显式拆分为 [c, h] 两部分：
-        #   - forward(): 对 c 进行正交方向更新，对 h 添加 softplus 抑制，返回 dz/dt
-        #   - update_state(): 仅更新 h，保持 c 不变，适用于控制记忆+反应的组合状态。
-        #   - 是通过z_new = z_old + Δz实现最后的更新，Δz=映射(z_old)
         "split": SplitHiddenStateODEFunc,
-
-        # simple：直接将 dz/dt = tanh(dstate_net(t, z))，表示单路径演化
-        #   - update_state(): 通过简单神经网络生成 z进行替换 并加和，适合常规建模
-        #   - 是通过z_new = 映射(z_old) 实现最后的更新
         "simple": SimpleHiddenStateODEFunc,
-
-        # gru：forward 返回 dz/dt，但 update_state 使用 GRU 单元更新 z(t)
-        #   - 更适用于时间序列记忆建模
-        #   - 是通过z_new = 映射(z_old) 实现最后的更新
-        "gru": GRUHiddenStateODEFunc
+        "gru": GRUHiddenStateODEFunc,
     }
 
-    def __init__(self, cond_dim=0, hidden_dims=[64, 64, 64], cond=False, style="split",
-                 actfn="softplus", hdim=None, separate=1, tol=1e-6, otreg_strength=0.1):
+    def __init__(self, 
+                 # ================== 参数定义与解释 ==================
+                 
+                 # 1. cond_dim (条件维度)
+                 # 一般含义: 外部条件数据的维度，通常指空间坐标(x,y)。
+                 # 参数逻辑: 0 表示无条件；>0 表示有条件输入。
+                 # ★ 当前运行值: 2
+                 #   推导: Snippet 1 中 x_dim=2，Snippet 2 中 SharedHiddenStateSpatiotemporalModel 传入 dim=2。
+                 cond_dim=0,
+                 
+                 # 2. hidden_dims (隐藏层结构)
+                 # 一般含义: 定义 TPP 网络各层的维度列表。列表第一个元素通常决定状态向量的总大小。
+                 # 参数逻辑: [d1, d2, ...] 表示网络层级。
+                 # ★ 当前运行值: [32, 32]
+                 #   推导: Snippet 1 中 args.tpp_hdims="32-32"，Snippet 2 解析后传入。
+                 #.  这表示h_t的输入和输出维度都是32，中间隐藏层只有一层，维数是32
+                 hidden_dims=[64, 64, 64],
+                 
+                 # 3. cond (是否条件化)
+                 # 一般含义: 决定时间过程是否受空间位置影响（联合建模 vs 独立建模）。
+                 # 参数逻辑: True=时空耦合 (λ(t|x))；False=仅时间建模 (λ(t))。
+                 # ★ 当前运行值: True
+                 #   推导: Snippet 1 中 args.tpp_cond=True。
+                 cond=False,
+                 
+                 # 4. style (建模风格)
+                 # 一般含义: 决定隐藏状态如何随时间演化以及如何在事件发生时更新。
+                 # 参数逻辑: 
+                 #   - "gru": 使用 GRU 单元在事件点更新状态 (经典 RNN 变体)。
+                 #   - "split": 使用自定义的解耦更新逻辑。
+                 # ★ 当前运行值: "gru"
+                 #   推导: Snippet 1 中 args.tpp_style="gru"。
+                 style="split",
+                 
+                 # 5. actfn (激活函数)
+                 # 一般含义: 神经网络内部使用的非线性激活函数。
+                 # ★ 当前运行值: "softplus"
+                 #   推导: Snippet 1 中 args.tpp_actfn="softplus"。
+                 actfn="softplus",
+                 
+                 # 6. hdim (强度计算核心维度)
+                 # 一般含义: 真正用于计算强度 λ(t) 的子状态维度。通常是状态向量总维度的一半。
+                 # ★ 当前运行值: 16
+                 #   推导: Snippet 2 中传入 hdim = tpp_hidden_dims[0] // 2 = 32 // 2 = 16。
+                 hdim=None,
+                 
+                 # 7. separate (状态分离度)
+                 # 一般含义: 决定系统内部维护几个独立的微分方程流。
+                 # 参数逻辑:
+                 #   - 1: 对应 share_hidden=True，时空共享同一个状态向量，紧密耦合。
+                 #   - 2: 对应 share_hidden=False，维护两个状态（可能一个给空间，一个给时间）。
+                 # ★ 当前运行值: 1
+                 #   推导: Snippet 1 中 args.share_hidden=True -> Snippet 2 逻辑中 separate 设为 1。
+                 separate=1,
+                 
+                 # 8. tol (ODE 容差)
+                 # 一般含义: 控制 ODE 求解器的数值精度。
+                 # ★ 当前运行值: 1e-4
+                 #   推导: Snippet 1 中 args.tol=1e-4。
+                 tol=1e-6,
+                 
+                 # 9. otreg_strength (正则化强度)
+                 # 一般含义: 最优传输正则化权重，防止轨迹震荡。
+                 # ★ 当前运行值: 1e-4
+                 #   推导: Snippet 1 中 args.tpp_otreg_strength=1e-4。
+                 otreg_strength=0.1
+                 ):
         super().__init__()
-
-        # ---------- 1. 基础配置 ----------
-
-        # ---------- 1-1. 条件输入控制 ----------
-        # cond 表示是否启用条件变量（如空间位置信息）作为时间建模 λ(t) 的附加输入
-        # cond_dim 是条件变量的维度（例如二维位置 (x, y) 则为 2）
-        # 如果不启用条件建模（cond=False），则将 cond_dim 设为 0，避免在网络中拼接无用信息
-        # 后续在构建 update_net 时，会根据 cond_dim 决定是否将条件变量与隐藏状态拼接作为输入
-        # 适用于建模 λ(t | x) 这类条件时间点过程
+        
+        # ==== 逻辑处理 ====
+        # 如果 cond 为 False，强制将条件维度设为 0，忽略输入。
+        # ★ 当前: cond=True, cond_dim=2，此 if 不执行。
         if not cond:
-            cond_dim = 0  # 如果不使用条件，设置为空（输入只含隐藏状态）
+            cond_dim = 0
         self.cond = cond
         self.cond_dim = cond_dim
-
-        # ---------- 1-2. 隐藏状态配置 ----------
-        self.hdim = hidden_dims[0] if hdim is None else hdim  # 隐藏状态维度，默认取第一层隐藏单元数
-        assert self.hdim % 2 == 0  # 要求隐藏状态维度为偶数，便于在 split 模式下将状态拆分成两部分分别更新（如 h = [h1, h2]），
-                                   # 常用于构建多分支的动力学网络结构（如控制/记忆通道分离等）
-
-        # 初始化隐藏状态向量（可学习参数），用于时间积分的起点 h(t₀)
+        
+        # 确定核心维度 hdim。
+        # Snippet 2 显式传入了 hdim (16)，所以这里 self.hdim = 16。
+        # 注意：虽然 hidden_dims[0] 是 32，但用于强度投影的只有 16 维。
+        self.hdim = hidden_dims[0] if hdim is None else hdim
+        assert self.hdim % 2 == 0 # 校验维度必须是偶数
+        
+        # 初始化起始状态向量 (Initial State Parameter)
+        # 这是一个可学习的参数，代表序列开始前 (t=0) 的隐状态。
+        # 大小为 hidden_dims[0] (即 32)。
+        # 注意：这里用的是 32，而 self.hdim 是 16。说明状态向量包含了更多信息用于演化。
         self._init_state = nn.Parameter(torch.randn(hidden_dims[0]) / math.sqrt(hidden_dims[0]))
 
-        # ---------- 2. 构造隐藏状态动力学模块 ----------
-        # dynamics 是多个“状态动力学子模块”的集合，其数量由 separate 控制：
-        # - 如果 separate=1（最常见），则对整个隐藏状态向量统一建模；
-        # - 如果 separate>1，则将隐藏状态拆成多个子块，分别建模各自的演化过程。
-
-        # 每个 dynamics[i] 表示一个子块的“状态演化模块”，由以下两个子网络构成：
-        # - dstate_net：由 construct_diffeqnet 构建，用于建模连续时间下的演化速度 dz/dt；
-        #               它仅输出一个中间结果，并不能直接作为 f(t,z) 使用；
-        # - update_net：用于在事件发生时对状态 z 进行跳跃式更新，表示 Δz 或状态转移；
-        #               它根据当前状态和条件变量（如空间位置）产生瞬时更新量。
-
-        # 这两个网络通过 self.dynamics_dict[style]（如 SplitHiddenStateODEFunc）打包成一个真正的“动力学模块”，
-        # 该模块定义了 forward(t, z) 接口，可被 odeint 用作 f(t, z)；
-        # 同时还支持事件触发的 update_state(t, z, cond)，用于跳跃更新。
-
-        # 注意：
-        # - 若 style 为 "split"，则 update_net 输入为 [z, cond]，输出 Δz，更新规则为 z_new = z_old + Δz；
-        # - 若 style 为 "simple"，也使用 [z, cond] 作为输入，但直接输出新状态 z_new; 
-        # - 若 style 为 "gru"，则使用 GRUCell(cond, z) 结构，输出 z_new = GRU(z_old, cond)。
-
-        # dynamics 的每个元素即为一个最终可供 ODE 解算器使用的动力学模块 f(t, z)
-
-
-
+        # ==== 构建动力学网络 (Dynamics) ====
         dynamics = []
+        
+        # 循环构建 ODE 函数。
+        # ★ 当前: separate=1，循环只运行 1 次。
         for i in range(separate):
+            # 1. dstate_net: 定义连续时间段内的漂移 (Drift)。
+            # 即计算 dh(t)/dt = f(t, h(t))。
+            # 输入输出维度: hidden_dims[0] // separate = 32 // 1 = 32。
+            # 这是一个全连接的微分方程网络。
             dstate_net = construct_diffeqnet(
-                hidden_dims[0] // separate, #input_dim: 输入维度，通常是隐藏状态 z(t) 的维度。
-                hidden_dims[1:], # hidden_dim 隐藏层维度列表，如 [64, 64] 表示两层隐藏层,每层神经单元数量为64
-                hidden_dims[0] // separate, #output_dim: 输出维度，一般等于状态导数的维度，即 dz/dt 的维度。
-                time_dependent=False, #f(z,t)是否包含t
-                actfn=actfn, #激活函数
-                zero_init=True #权重是否归一化
+                input_dim=hidden_dims[0] // separate,   # 32
+                hidden_dims=hidden_dims[1:],            # [32]
+                output_dim=hidden_dims[0] // separate,  # 32
+                time_dependent=False, 
+                actfn=actfn,                            # "softplus"
+                zero_init=True
             )
+            
+            # 2. update_net: 定义事件发生瞬间的跳跃 (Jump)。
+            # 即计算 h(t+) = Update(h(t-), event_data)。
+            # ★ 当前 style="gru"
             if style in ["split", "simple"]:
-                update_net = construct_diffeqnet(
-                    hidden_dims[0] // separate + cond_dim, #input_dim: 输入维度，通常是隐藏状态 z(t) 的维度。
-                    hidden_dims[1:],  #hidden_dim 隐藏层维度列表，如 [64, 64] 表示两层隐藏层,每层神经单元数量为64
-                    hidden_dims[0] // separate, #output_dim: 输出维度，一般等于状态导数的维度，即 dz/dt 的维度。
-                    time_dependent=False, #f(z,t)是否包含t
-                    actfn="celu", #激活函数
-                    gated=True, #是否使用gated_linear代替一般linear
-                    zero_init=False #权重是否归一化
-                )
-            elif style == "gru":
-                # GRUCell 用于每个时间点更新隐藏状态：
-                # 输入维度为 cond_dim，输出（隐藏状态）维度为 hidden_dims[0] // separate
-                # 被用于 style="gru" 模式下，作为隐藏状态更新模块。
-                # GRUCell 是离散更新模块（非 ODE）：不通过积分，而是基于 cond 和 tpp_state 直接计算新状态
-                update_net = nn.GRUCell(cond_dim, hidden_dims[0] // separate)
-
+                update_net = construct_diffeqnet(...) 
+            elif style in ["gru"]:
+                # 使用 GRUCell 作为更新机制。这里nn.GRUCell是初始化了一个类，指定了input_size和hidden_size.
+                # 后续使用时候, 要进一步输入x_t（当前特征）和h_x（上一步的隐藏状态）
+                # 输入维度: cond_dim (2, 即经纬度)
+                # 隐藏层维度: 32 (状态向量大小)
+                update_net = nn.GRUCell(input_size=cond_dim, hidden_size=hidden_dims[0] // separate)
+                
+            # 将定义好的“漂移网络”和“跳跃网络”打包进对应的 ODEFunc 类中。
+            # ★ 当前: 使用 GRUHiddenStateODEFunc
             dynamics.append(self.dynamics_dict[style](dstate_net, update_net))
+
+        # 将列表封装为 ModuleList，支持多流处理（虽然当前只有 1 个流）。
         self.hidden_state_dynamics = HiddenStateODEFuncList(*dynamics)
 
-
-        # ---------- 3. 构造 λ(t) 强度函数模块 ----------
-        # 将隐状态z映射会λ(z)
+        # ==== 构建强度函数网络 (Intensity Net) ====
+        # 将隐藏状态映射到最终的标量强度值 λ(t)。
+        # 输入维度: self.hdim (16) 
+        # 注意：状态向量全是 32 维，但这里只取前 16 维计算强度。
+        # 输出: 1 (标量)
         intensity_net = nn.Sequential(
-            nn.Linear(self.hdim, self.hdim * 4),
+            nn.Linear(self.hdim, self.hdim * 4), # 16 -> 64
             nn.Softplus(),
-            nn.Linear(self.hdim * 4, 1),
+            nn.Linear(self.hdim * 4, 1),         # 64 -> 1
         )
         
-        # intensity_odefunc：联合建模 λ(t) 与 dz/dt 的微分函数接口，供 ODE 解算器调用
-        intensity_odefunc = IntensityODEFunc(
-            self.hdim,                     # hdim：用于计算 λ(z) 的隐藏状态维度（取前 hdim 维）
-            self.hidden_state_dynamics,   # dstate_fn：隐藏状态微分函数 dz/dt，由 hidden_state_dynamics 提供
-            intensity_net                 # intensity_fn：强度函数网络 λ(z)，由 MLP 构成
-        )
+        # 封装强度计算逻辑
+        intensity_odefunc = IntensityODEFunc(self.hdim, self.hidden_state_dynamics, intensity_net)
+        
+        # ==== 初始化 ODE 求解器 ====
+        # 使用自定义的 TimeVariableODE 求解器。
+        # 传入 tol (1e-4) 和 otreg_strength (1e-4)。
+        self.ode_solver = TimeVariableODE(intensity_odefunc, atol=tol, rtol=tol, energy_regularization=otreg_strength)
 
-        # ---------- 4. ODE 求解器----------
-        # 即实现基于intensity_odefunc的积分。指的注意的是，这里积分是处理f连续情况的。本质上和odeint一致。不连续出后续通过循环相加处理。
-        # ---------------------- TimeVariableODE vs odeint 说明 ----------------------
-        #
-        # 本模块封装自 torchdiffeq.odeint，用于多变量联合积分，如 (Λ, z)。
-        # 它与 odeint 本质一样，都是对用户提供的动力学函数 f(t, x) 进行积分，
-        # 用于计算状态在 [t0, t1] 区间内的演化轨迹。
-        #
-        # ✅ 相同点：
-        # - 两者最终结果都是根据 dx/dt = f(t, x) 积分得到 x(t)。
-        # - TimeVariableODE 内部也调用了 odeint 实现积分。
-        #
-        # ⚙️ 不同点（TimeVariableODE 相较于 odeint 的扩展）：
-        # - 支持联合状态变量（如 (Λ, z)）的多通道同时演化；
-        # - 自动将 [t0, t1] 时间段映射为标准区间 [0, 1]，便于统一建模；
-        # - 返回多个变量轨迹（如 λ(t), z(t)）而非单个张量；
-        # - 增加能量正则项 ∫‖dx/dt‖² dt，用于约束轨迹光滑；
-        # - 通常配合事件驱动循环，在多个子区间中多次调用 integrate 实现不连续积分。
-        #
-        # ✅ integrate(t0, t1, state, nlinspace=n) 输出：
-        # - 输入 state 形如 (Λ, z)
-        # - 返回 (trajectory_of_Λ, trajectory_of_z)，每个形状为 (n+1, N, D)
-        # ----------------------------------------------------------------------------
-        self.ode_solver = TimeVariableODE(
-            intensity_odefunc, atol=tol, rtol=tol, energy_regularization=otreg_strength
-        )
-
-    # ---------- 函数功能1: 计算事件时间序列的 log-likelihood ----------
-    # spatiotemporal在计算temporal loss时候又编写了代码。其实可以直接调用这里的。
     def logprob(self, event_times, spatial_locations, input_mask, t0, t1):
         intensities, Lambda, _ = self.integrate_lambda(event_times, spatial_locations, input_mask, t0, t1)
         log_intensities = torch.log(intensities + 1e-8)
         log_intensities = torch.where(input_mask.bool(), log_intensities, torch.zeros_like(log_intensities))
-        logprob = torch.sum(log_intensities, dim=1) - Lambda  # ∑ log λ(ti) - ∫ λ(t)dt
+        logprob = torch.sum(log_intensities, dim=1) - Lambda
         return logprob
-
-    # ---------- 函数功能2: 根据当前隐藏状态获取 λ(t) ----------
-    # get_intensity: 提供统一接口用于获取当前状态下的 λ(t) 强度值。
-    # 本质是将 self.ode_solver.func.get_intensity(state) 封装为简洁入口，
-    # 便于主模型、外部模块、训练代码访问强度函数而不暴露底层结构。
-    #
-    # 在训练或推理代码中，如果我们拿到某个隐藏状态 h(t)，
-    # 就可以用该接口方便地计算强度：
-    #    lambda_val = self.get_intensity(h)
 
     def get_intensity(self, state):
         return self.ode_solver.func.get_intensity(state)
 
-    # ---------- 函数功能1-1: 积分计算 ∫λ(t)dt，并输出 λ(tᵢ) 和隐藏状态 ----------
-    # integrate_lambda：计算 λ(t) 的强度值与积分值，并输出隐藏状态轨迹
-    #
-    # 功能说明：
-    # - 输入一组事件时间序列和（可选的）空间条件变量；
-    # - 使用 ODE 解算器在每个事件时间区间 [t₀, tᵢ] 上进行积分；
-    # - 输出每个事件的 λ(tᵢ)，整个序列的 ∫λ(t)dt，以及每段积分前的隐藏状态序列。
-    #
-    # 输出：
-    # intensities:  # 每个有效事件的 λ(t) 强度值
-    # tensor([
-    #     [λ₁₁, λ₁₂, 0.0],     # 第1条轨迹，最后位置为 padding
-    #     [λ₂₁, λ₂₂, λ₂₃],     # 第2条轨迹
-    # ])  # shape: (2, 3)
-    #
-    # Lambda:  # 每条轨迹的积分项 ∫λ(t)dt
-    # tensor([Λ₁, Λ₂])  # shape: (2,)
-    #
-    # prejump_hidden_states:  # 每段积分区间产生的隐藏状态（nlinspace=1 时）
-    # tensor([
-    #     [[...], [...], [...], [...]],   # 第1条轨迹，共输出 3 段积分 + t1 补段 = 4 段隐藏状态
-    #     [[...], [...], [...], [...]]    # 第2条轨迹，同样输出 4 段（包含最终段）
-    # ])  # shape: (2, T + 1, D)，其中 D 为隐藏状态维度
+    def integrate_lambda(self, event_times, spatial_location, input_mask, t0, t1, nlinspace=1):
+        """
+        Args:
+            event_times: (N, T)
+            spatial_location: (N, T, D)
+            input_mask: (N, T)
+            t0: (N,) or (1,)
+            t1: (N,) or (1,)
+        """
 
-    def integrate_lambda(
-        event_times,            # (N, T) 每个样本的事件时间序列（按时间排序）
-        spatial_location,       # (N, T, D) 每个事件的空间条件变量，如 (x, y) 坐标，可为 None
-        input_mask,             # (N, T) 掩码标记，有效事件位置为 1，padding 为 0
-        t0,                     # (N,) 或 (1,) 初始时间 t₀，可为常量或每个样本不同
-        t1,                     # (N,) 或 (1,) 最终积分时间 t₁（可为 None 表示不再延续积分）
-        nlinspace=1             # 每个时间段内的积分采样点数，用于控制积分精度（≥1）
-    ):
+        """
+        [核心逻辑导读]
+        本函数实现了神经点过程 (Neural Point Process) 的核心循环：分段计算对数似然。
+        
+        对于序列中的每一个事件区间 (t_{i-1} -> t_i)，模型依次执行以下三个关键步骤：
+        
+        1. 【连续演化】 -> self.ode_solver.integrate
+           - 动作：求解 ODE，将隐藏状态 h(t) 从上一个时刻推进到当前时刻。以及计算强度积分，用于loss。
+           - 目的：计算该时间段内的"累积强度" (Compensator, Λ)，用于衡量"未发生事件"的概率(生存项)。
+           
+        2. 【瞬时评估 (Emit)】 -> self.get_intensity
+           - 动作：在时间到达 t_i 瞬间，基于当前状态计算瞬时强度 λ(t_i)，用于loss.
+           - 目的：计算"发生当前事件"的概率密度(事件项)，这是我们需要最大化的目标的一部分。
+           
+        3. 【离散跳跃 (Jump)】 -> self.hidden_state_dynamics.update_state
+           - 动作：使用 GRU 单元，融合当前发生的真实事件信息 (时间、地点)。
+           - 目的：突变隐藏状态 (h_new = GRU(h_old, event))，为下一段演化调整方向。
+           
+        注：循环结束后，还会额外计算最后一次事件到观测窗口结束 (t_N -> t_end) 的残余积分。
+        """
 
-        # ---------- 初始化 ----------
         N, T = event_times.shape
+
         if not self.cond:
+            # disable dependence on spatial sample.
             spatial_location = None
+
         if input_mask is None:
             input_mask = torch.ones_like(event_times)
+
         input_mask = input_mask.bool()
 
-        # 初始状态：(λ=0, h₀)
+        # self._init_state = nn.Parameter(torch.randn(hidden_dims[0]) / math.sqrt(hidden_dims[0]))
+        # tensor[None] 完全等价于 tensor.unsqueeze(0)
         init_state = self._init_state[None].expand(N, -1)
-        state = (torch.zeros(N).to(init_state), init_state)
-        t0 = torch.tensor(t0).expand(N).to(event_times) if not torch.is_tensor(t0) else t0.expand(N).to(event_times)
+        state = (
+            torch.zeros(N).to(init_state),  # Lambda(t_0)
+            init_state,
+        )
+
+        # t0代表积分的起点。这时候可以认为没有任何事件发生
+        t0 = t0 if torch.is_tensor(t0) else torch.tensor(t0)
+        t0 = t0.expand(N).to(event_times)
 
         self.ode_solver.nfe = 0
         intensities = []
         prejump_hidden_states = []
-
-        # ---------- 循环处理每个事件 ----------
         for i in range(T):
-            # [步骤1] 当前事件时间：若被 mask 掉，则保持上一个 t0
+            # i=0时,相当于发生了第一次观测。对应第0个index,叫做t1_0。
+            # T表示第T次事件观测
+            # Set t1 = t0 if the input is masked out at time t1.
             t1_i = torch.where(input_mask[:, i], event_times[:, i], t0)
-
-            # [步骤2] 调用 ODE 解算器积分 λ(t) 和 h(t)
-            state_traj = self.ode_solver.integrate(t0, t1_i, state, nlinspace=nlinspace, method="dopri5")
-
-            # [步骤3] 获取积分轨迹中的隐藏状态序列
-            hiddens = state_traj[1][1:] if i > 0 else state_traj[1]
-            hiddens = torch.where(input_mask[:, i].reshape(1, -1, 1), hiddens, torch.zeros_like(hiddens))
+            
+            # 输入
+            ## state=(Lambda, h), Lambda代表累积强度, 形状: (N,) (N = batch_size)
+            ## h代表隐藏状态, 形状: (N,D) (D = 隐藏层维度hidden_dims)
+            
+            # 输出
+            ## ODE 解算器的输出，包含了从 t0 到 t1 积分路径上的所有采样点状态。
+            ## 数据结构: 元组 Tuple(Tensor, Tensor) -> (Lambda_traj, h_traj)
+            # -----------------------------------------------------------------------------------------
+            # 1. Lambda_traj (累积强度轨迹)
+            #    - 形状: (L, N)
+            #    - 维度说明:
+            #        * L (nlinspace+1): 时间维度。包括起点和终点的时间
+            #        * N (Batch Size): 样本维度。代表批次中的 N 个序列。
+            #    - 物理含义: 记录了每个时间采样点上的累积强度值 \Lambda(t) = \int_{t0}^{t} \lambda(\tau) d\tau
+            #
+            # 2. h_traj (隐藏状态轨迹)
+            #    - 形状: (L, N, D)
+            #    - 维度说明:
+            #        * L (nlinspace+1): 时间维度。
+            #        * N (Batch Size): 样本维度。
+            #        * D (Hidden Dim): 特征维度。即 hidden_dims[0]。
+            #    - 物理含义: 记录了每个时间采样点上的神经点过程隐藏状态向量 h(t)。
+            # 3. 两者关系
+            #    * λ(t)=Softplus(W⋅h(t))
+            #    * Λ(t)=∫λ(τ)dτ （t_0到t的积分）
+            #    * 在对应时刻的λ(t_i)及累积强度得到的话，loss就可以直接计算了
+            state_traj = self.ode_solver.integrate(t0, t1_i, state, nlinspace=nlinspace, method="dopri5" if self.training else "dopri5")
+            # i=0, [h(t0),h(t1_0)]
+            # i>0, [h(t1_i)]
+            hiddens = state_traj[1]  # (1 + nlinspace, N, D)
+            if i > 0:
+                hiddens = hiddens[1:]
+            
+            hiddens = torch.where(input_mask[:, i].reshape(1, -1, 1).expand_as(hiddens), hiddens, torch.zeros_like(hiddens))
+            # prejump_hidden_states = [ h(t0), h(t1), h(t2), h(t3), ... ]
             prejump_hidden_states.append(hiddens)
 
-            # [步骤4] 更新 λ 累加值 + 当前时刻的隐藏状态
+            # state_traj=(Lambda_traj, h_traj)
+            # -1代表取每个的时间终点值
             state = tuple(s[-1] for s in state_traj)
             Lambda, tpp_state = state
             intensities.append(self.get_intensity(tpp_state).reshape(-1))
 
-            # [步骤5] 若有后续事件，更新隐藏状态 h(ti+)（使用空间信息）
             if i < T - 1 or t1 is not None:
+                # 1. 提取当前事件的空间坐标
+                # spatial_location: (N, T, D_spatial) -> cond: (N, D_spatial)
                 cond = spatial_location[:, i] if spatial_location is not None else None
-                updated_tpp_state = self.hidden_state_dynamics.update_state(event_times[:, i], tpp_state, cond=cond)
-                tpp_state = torch.where(input_mask[:, i].reshape(-1, 1), updated_tpp_state, tpp_state)
+                # 2. 传入 update_state
+                # h(t-)->h(t+)
+                updated_tpp_state = self.hidden_state_dynamics.update_state(event_times[:, i], 
+                                                                            tpp_state, cond=cond)
+                tpp_state = torch.where(input_mask[:, i].reshape(-1, 1).expand_as(tpp_state), updated_tpp_state, tpp_state)
                 state = (Lambda, tpp_state)
 
-            # [步骤6] 本次事件作为下次积分的起点
+            # Track t0 as the last valid event time.
             t0 = torch.where(input_mask[:, i], event_times[:, i], t0)
 
-        # ---------- 最后区间 [t_last, t₁] 的积分（若设置） ----------
+        # 求解从最后一个事件时刻到观测结束时刻(t1)的ODE，计算这段空白期的累积强度以完善对数似然函数。
         if t1 is not None:
-            t1 = torch.tensor(t1).expand(N).to(event_times) if not torch.is_tensor(t1) else t1.expand(N).to(event_times)
-            state_traj = self.ode_solver.integrate(t0, t1, state, nlinspace=nlinspace, method="dopri5")
-            prejump_hidden_states.append(state_traj[1][1:])
+            t1 = t1 if torch.is_tensor(t1) else torch.tensor(t1)
+            t1 = t1.expand(N).to(event_times)
+            state_traj = self.ode_solver.integrate(t0, t1, state, nlinspace=nlinspace, method="dopri5" if self.training else "dopri5")
+
+            hiddens = state_traj[1][1:]
+            prejump_hidden_states.append(hiddens)
+
             state = tuple(s[-1] for s in state_traj)
 
-        # ---------- 聚合输出 ----------
-        Lambda, _ = state
-        intensities = torch.stack(intensities, dim=1)  # shape: (N, T)
-        prejump_hidden_states = torch.cat(prejump_hidden_states, dim=0).transpose(0, 1)  # shape: (N, T*nlinspace, D)
+        Lambda, _ = state  # (N,)
+        intensities = torch.stack(intensities, dim=1)  # (N, T)
+        prejump_hidden_states = torch.cat(prejump_hidden_states, dim=0).transpose(0, 1)  # (N, T * nlinspace, D)
         return intensities, Lambda, prejump_hidden_states
-
-
 
 
 ACTFNS = {
@@ -420,128 +498,35 @@ ACTFNS = {
 }
 
 
-def construct_diffeqnet(input_dim, 
-                        hidden_dims, 
-                        output_dim, 
-                        time_dependent=False, 
-                        actfn="softplus", 
-                        zero_init=False, 
-                        gated=False):
-    
-    """
-    构建一个用于神经微分建模的神经网络模块，可作为 dz/dt = f(z(t),t) 中的 f。
-    通常用于神经 ODE、CNF（连续正态化流）等模型中构建右端函数。
+def construct_diffeqnet(input_dim, hidden_dims, output_dim, time_dependent=False, actfn="softplus", zero_init=False, gated=False):
 
-    参数：
-    - input_dim: 输入维度，通常是隐藏状态 z(t) 的维度，或包含条件变量后的维度。
-    - hidden_dims: 隐藏层维度列表，如 [64, 64] 表示两层隐藏层,每层神经单元数量为64
-    - output_dim: 输出维度，一般等于状态导数的维度，即 dz/dt 的维度。
-    - time_dependent: 是否为时间相关 ODE。如果为 True，网络输入将包含时间 t。
-                     对应 dz/dt = f(z, t)；若 False，则为 dz/dt = f(z)。
-    - actfn: 激活函数名称。支持 "softplus", "swish", "relu", "celu"。
-    - zero_init: 若为 True，最后一层线性层权重与偏置初始化为零。常用于稳定初始化。
-    - gated: 是否使用门控线性层（GatedLinear），可用于控制隐藏状态更新幅度。
-
-    返回：
-    - diffeqnet: 一个按序堆叠的神经微分模块（SequentialDiffEq），可直接用于 ODE 函数构造。
-                 通常作为 ODEFunc 中的 dstate_net 或 update_net 调用。
-    """
-
-    # 选择线性层的类型：
-    # - IgnoreLinear: 忽略时间（不拼接 t）, 来自diffeq_layers的basic中。
-    # y = W_1*x
-    # - ConcatLinear_v2: 若 time_dependent=False，将 t 拼接进输入 z。
-    # y = W_1·x + b_1 + W_2·t
     linear_fn = diffeq_layers.IgnoreLinear if time_dependent else diffeq_layers.ConcatLinear_v2
 
-    # 若开启 gated，则使用门控线性层（GatedLinear）覆盖默认线性层. 此时，无论是否时间依赖，结构都是一样的。
-    # y = W₁x · sigmoid(W₂x)
     if gated:
         linear_fn = GatedLinear
- 
 
-    ######### 多层情况下的构造
     layers = []
     if len(hidden_dims) > 0:
         dims = [input_dim] + list(hidden_dims)
         for d_in, d_out in zip(dims[:-1], dims[1:]):
-            layers.append(linear_fn(d_in, d_out))     # 1 线性层（时间拼接或门控）
-            layers.append(ActNorm(d_out))             # 2 激活归一化（ActNorm）
+            layers.append(linear_fn(d_in, d_out))
+            layers.append(ActNorm(d_out))
             if not gated:
-                layers.append(ACTFNS[actfn](d_out))   # 3 激活函数（如 softplus / swish / celu）
-
-        layers.append(linear_fn(hidden_dims[-1], output_dim))  # 4 输出层（无激活）
+                layers.append(ACTFNS[actfn](d_out))
+        layers.append(linear_fn(hidden_dims[-1], output_dim))
     else:
-        # 若无隐藏层，直接用前面定义好的linear_fn线性映射
         layers.append(linear_fn(input_dim, output_dim))
-    '''
-    上述模型的示例图
-    假设：input_dim = 32, hidden_dims = [64, 64], output_dim = 32
-    === 非门控情况（gated=False）===
-    Input(32)
-      → Linear(32→64)
-      → ActNorm(64)
-      → Softplus
-      → Linear(64→64)
-      → ActNorm(64)
-      → Softplus
-      → Linear(64→32) ← 无激活输出层
 
-    === 门控情况（gated=True）===
-    Input(32)
-      → GatedLinear(32→64)
-      → ActNorm(64)
-      → GatedLinear(64→64)
-      → ActNorm(64)
-      → GatedLinear(64→32) ← 无激活输出层（默认无激活）
-
-    说明：
-    - 每一层输出都会成为下一层的输入；
-    - ActNorm 用于归一化稳定训练；
-    - gated 模式下使用 GatedLinear 替代 Linear+Activation；
-    - 若 zero_init=True，最后一层 Linear 的参数初始化为全 0；
-    - 若 hidden_dims=[]，则直接构建 Linear(input_dim → output_dim) 单层网络；
-    '''
-
-    # 若设置 zero_init=True，对输出层进行零初始化，常用于 CNF/ODE 初期数值稳定性
-    # ---------------------------------------------------------------
-    # 输出层形式为：y = W·x + b
-    # 若设置：
-    #     W = 0, b = 0
-    # 则初始输出为：
-    #     y = 0
-    #
-    # 表示初始时刻导数为 0，即 dz/dt = 0，系统保持静止
-    # 有助于：
-    # - 避免训练初期轨迹剧烈跳动
-    # - 保持 ODE 数值解的稳定性
-    # - 提高 CNF/Neural ODE 等模型的训练收敛性
-    # ---------------------------------------------------------------
+    # Initialize to zero.
     if zero_init:
         for m in layers[-1].modules():
             if isinstance(m, nn.Linear):
                 m.weight.data.fill_(0)
                 if m.bias is not None:
                     m.bias.data.fill_(0)
-
-
-    # SequentialDiffEq来自diffeq_layers.containers
-    # 简单总结就是：1.改变了接口为(x,t)而不是x。2. 整合成一个端对端输出网络，而不是layers那样的list
-
-    # SequentialDiffEq 是一个用于构建微分神经网络的模块容器，专门用于神经微分方程（Neural ODE）建模。
-    # 与标准 nn.Sequential 不同，SequentialDiffEq 明确要求每一层的 forward 接口为：
-    #     layer(t, x)
-    # 即每一层都必须接受时间变量 t，即使该层实际内部不使用 t。
-    # 这是为了兼容 ODE 求解器（如 odeint），因为 ODE 的动力学函数必须定义为 f(t, x) 的形式。
-    # 内部通过 diffeq_wrapper 包装每一层，以确保符合 f(t, x) 接口规范。
-    # diffeq_wrapper会根据本身layer是否含有t进行对应修改，如果time_dependent=False的，增加接口t；如果True，则不改变。
- 
     diffeqnet = diffeq_layers.SequentialDiffEq(*layers)
-    # *layers 表示将 layer 列表中的每一层单独作为位置参数传入
-    # 例如：SequentialDiffEq(*[A, B, C]) 等价于 SequentialDiffEq(A, B, C)
 
     return diffeqnet
-
 
 
 class Sine(nn.Module):
@@ -564,93 +549,251 @@ class Swish(nn.Module):
 
 
 class GatedLinear(nn.Module):
-    """
-    门控线性层（Gated Linear Layer）
 
-    功能：
-    - 在标准线性变换基础上，引入一个门控机制，对输出进行逐元素缩放；
-    - 每一维输出被一个 [0, 1] 范围的 sigmoidal gate 动态控制，增强模型对不同特征通道的表达能力；
-    - 常用于 ODE 更新网络或状态更新中，提供更稳定、可控的流动建模。
-
-    数学表达：
-        y = Linear(x) * sigmoid(Gate(x))
-    结构说明：
-    - self.linear：标准线性层 W₁x + b₁
-    - self.gate：门控层 W₂x + b₂，经过 sigmoid 激活生成控制权重
-    """
     def __init__(self, in_features, out_features):
         super().__init__()
-        self.linear = nn.Linear(in_features, out_features)  # 主分支线性变换
-        self.gate = nn.Linear(in_features, out_features)    # 门控权重生成分支
+        self.linear = nn.Linear(in_features, out_features)
+        self.gate = nn.Linear(in_features, out_features)
+
     def forward(self, x):
-        # 输出 = 主分支 * gate权重（范围在 0~1）
         return self.linear(x) * torch.sigmoid(self.gate(x))
 
 
-
 class TimeVariableODE(nn.Module):
+    """
+    [类说明]
+    这是一个支持“变长时间间隔”的 ODE 求解器封装。
+    核心机制：利用数学上的积分换元法，将任意物理时间段 [t0, t1] 映射到固定的虚拟时间段 [0, 1] 上求解。
+    同时计算能量正则化项 (Energy Regularization)。
+    """
 
+    # 这是一个放在类体中的类属性（Class Attribute），所有实例共享该值；
+    # 当通过 self.start_time 访问且实例本身未定义该属性时，Python 会自动查找并使用这个类属性值。
     start_time = 0.0
     end_time = 1.0
 
-    def __init__(self, func, atol=1e-6, rtol=1e-6, method="dopri5", energy_regularization=0.01):
+    def __init__(self, 
+                 func, #(nn.Module) 定义导数的微分方程函数 (即 IntensityODEFunc)。输入 (t, x)，输出 dx/dt。
+                 atol=1e-6, #绝对容差，控制求解精度。
+                 rtol=1e-6, #相对容差，控制求解精度。
+                 method="dopri5", #求解器算法，默认 "dopri5"。
+                 energy_regularization=0.01 #(float) 正则化强度，用于平滑轨迹。
+                 ):
         super().__init__()
         self.func = func
         self.atol = atol
         self.rtol = rtol
         self.method = method
         self.energy_regularization = energy_regularization
-        self.nfe = 0
+        self.nfe = 0 #函数评估次数(Number of Function Evaluations)。它不参与模型计算，只用来统计“计算量/耗时程度”，是一个用于性能分析的监控指标。
 
     def integrate(self, t0, t1, x0, nlinspace=1, method=None):
+        """
+        [函数功能]: 
+        这并非标准的odeint调用，而是集成了
+        1. “物理时间重参数化”（解决变长对齐）
+        2. “能量正则化”（强制轨迹平滑）
+        的深度定制求解器。
+
+        这部分不懂, 没法理解。知道输入和输出是什么即可
+
+        [输入参数备注]:
+        1. t0 (Tensor): 
+           - 含义: 本次积分的物理起始时间。
+           - 形状: (Batch_Size,) 或 (1,)
+        2. t1 (Tensor): 
+           - 含义: 本次积分的物理终止时间。
+           - 形状: (Batch_Size,) 或 (1,)
+        3. x0 (Tuple): 
+           - 含义: 初始时刻的系统状态元组。通常包含 (Lambda, hidden_state)。
+           - 形状: ((Batch,), (Batch, Hidden_Dim))
+        4. nlinspace (int): 
+           - 含义: 输出中间点的数量。默认为1，只输出终点。
+        5. method (str, optional): 
+           - 含义: 临时指定本次积分使用的算法。
+
+        [返回值]:
+            
+            这是一个包含两个 Tensor 的元组 (Tuple):
+            return (Lambda_traj, h_traj)
+
+            1. Lambda_traj (Tensor): 
+            - 含义: 累积强度 Λ(t) 的演化轨迹
+            - 形状: (nlinspace + 1, Batch) 
+            - 注意: 第一个时间步是初始值，最后一个时间步是 t1 时刻的值。
+
+            2. h_traj (Tensor):
+            - 含义: 隐藏状态 h(t) 的演化轨迹
+            - 形状: (nlinspace + 1, Batch, Hidden_Dim)
+
+        [特别注意 - 关于返回值的魔法]:
+        虽然在函数内部计算了 energy (正则化项)，但最终并没有返回它。
+        代码最后一行调用了 WrapRegularization.apply(reg, *xs)。
+        WrapRegularization 的 forward 函数只返回 *xs (即上面的 Lambda 和 h)，
+        而将 reg 藏在计算图中用于反向传播计算梯度。
+        """
         assert nlinspace > 0
         method = method or self.method
-
+                
         solution = odeint(
-            self,
-            (t0, t1, torch.zeros(1).to(x0[0]), *x0),
-            torch.linspace(self.start_time, self.end_time, nlinspace + 1).to(t0),
+            self, # 对应微分函数f。self表示自身的，看forward部分
+            (t0, t1, torch.zeros(1).to(x0[0]), *x0), # 这是积分的初始值！
+                                                     # 包含5部分内容的扁平元组(t0,t1,energy,Lambda, h)
+                                                     # 其中*x0是x0的解包。x0=(Lambda, h), 就会变成Lambda, h。这样才形成上述的最终5个部分
+            torch.linspace(self.start_time, self.end_time, nlinspace + 1).to(t0), #to(t0)的含义是，将张量移动到和t0相同的设备
             rtol=self.rtol,
             atol=self.atol,
             method=method,
         )
         _, _, energy, *xs = solution
         reg = energy * self.energy_regularization
+
+        # ===================== 这个返回非常复杂，本质上是向后传播的求解 =====================
+        # WrapRegularization 是一个自定义算子，内部包含 forward (前向传播) 和 backward (反向传播) 两个函数。
+        # 这里使用 .apply(reg, *xs) 启动算子，涉及两次关键的参数对齐：
+        # 1. [前向对齐]: 调用 apply(reg, *xs) 时，PyTorch 会自动在第一位插入 ctx (上下文管理器)，
+        #    因此用户的输入 (reg, *xs) 会自动对齐到 forward(ctx, reg, *x) 的后两个参数位置。
+        # 2. [反向对齐]: 这里的 apply 虽然只返回了 xs (forward的输出)，但在反向传播时，
+        #    backward 函数必须返回与 forward 输入参数 (reg, *x) 严格一一对应的梯度 (grad_reg, *grad_x)
         return WrapRegularization.apply(reg, *xs)
 
     def forward(self, s, state):
-        """Solves the same dynamics but uses a dummy variable that always integrates [0, 1]."""
-        self.nfe += 1
+        """
+        [函数功能]
+        计算增广状态关于虚拟时间 s 的导数。
+        这是 ODE 求解器在积分循环中反复调用的函数。
+
+        [输入参数]
+        1. s (Tensor):
+           - 虚拟时间进度。
+           - 无论真实的物理时间 t 是多少，s 的范围永远是 [0.0, 1.0]。
+        2. state (Tuple):
+           - 当前时刻的完整增广状态。
+           - 包含: (t0, t1, current_energy, *x)
+
+        [返回值]
+        - tuple: 所有状态变量关于 s 的导数 (d_t0, d_t1, d_energy, *dx_ds)。
+        """
+        self.nfe += 1 #记录被调用的次数，用于性能分析
+
+        # === 1. 解包状态 (Unpacking) ===
+        # t0: 物理起始时间 (Batch常量)
+        # t1: 物理终止时间 (Batch常量)
+        # _: 当前累积的 energy。计算导数时不需要知道当前积累了多少，只需要知道现在的增长率，所以忽略。
+        # *x: 实际的模型状态 (Lambda, h)
         t0, t1, _, *x = state
 
+        # === 2. 时间映射 (Time Mapping) ===
+        # 核心数学公式: t(s) = t0 + s * (t1 - t0)
+        # 这是一个线性插值。s=0时对应t0，s=1时对应t1。
+
+        # 计算物理时间跨度 ratio = t1 - t0
+        # (self.end_time - self.start_time) 通常是 1.0 - 0.0 = 1.0
         ratio = (t1 - t0) / (self.end_time - self.start_time)
+
+        # 算出当前的真实物理时间 t
         t = (s - self.start_time) * ratio + t0
 
         with torch.enable_grad():
+            # 开启梯度，因为我们需要计算 energy (dx的平方)，这涉及到梯度的梯度
             x = tuple(x_.requires_grad_(True) for x_ in x)
+
+            # === 3. 计算物理导数 (Physical Derivative) ===
+            # 调用 IntensityODEFunc 计算 dx/dt
+            # 也就是：在真实世界里，状态每一秒变化多少？
             dx = self.func(t, x)
+
+            # === 4. 链式法则换元 (Chain Rule) ===
+            # 关键步骤！求解器是在对 s 积分，所以它需要的是 dx/ds。
+            # 根据链式法则: dx/ds = (dx/dt) * (dt/ds)
+            # 而 dt/ds = ratio (即 t1 - t0)
+            # 物理含义: 如果时间跨度很大(ratio大)，为了在 s=0->1 内跑完，变化的速率必须很快。
             dx = tuple(dx_ * ratio.reshape(-1, *([1] * (dx_.ndim - 1))) for dx_ in dx)
 
+            # === 5. 计算能量导数 (Energy Derivative) ===
+            # 定义: 导数的 L2 范数 (平方和)。
+            # d_energy/ds = ||dx/ds||^2
+            # 物理含义: 这一步“走”得越费劲（变化越剧烈），消耗的能量越多。
+            # 除以 numel() 是为了取平均值，消除维度大小的影响。
             d_energy = sum(torch.sum(dx_ * dx_) for dx_ in dx) / sum(x_.numel() for x_ in x)
 
         if not self.training:
             dx = tuple(dx_.detach() for dx_ in dx)
 
-        return tuple([torch.zeros_like(t0), torch.zeros_like(t1), d_energy, *dx])
+        return tuple([torch.zeros_like(t0), # d(t0)/ds = 0 (t0是常数，不随s变化)
+                      torch.zeros_like(t1), # d(t1)/ds = 0 (t1是常数，不随s变化)
+                      d_energy,             # d(energy)/ds (能量积累率)
+                      *dx                   # d(x)/ds (Lambda和h的变化率)
+                      ])                 
 
     def extra_repr(self):
         return f"method={self.method}, atol={self.atol}, rtol={self.rtol}, energy={self.energy_regularization}"
 
-
+# ==== 辅助类：用于反向传播时处理正则化项 ====
 class WrapRegularization(torch.autograd.Function):
-
+    """
+    [类含义]
+    这是一个自定义的微分算子。
+    作用：将正则化项 (reg) "旁路注入" 到梯度计算中。
+    
+    现象：
+    - Forward 时：输入 (reg, x)，输出 (x)。(reg 被隐藏了)
+    - Backward 时：接收 x 的梯度，输出 (1.0, x的梯度)。(reg 获得了 1.0 的梯度)
+    
+    结果：
+    reg 的值虽然没有输出给下一层，但它的数值大小会通过梯度回传，被优化器努力减小。
+    这实现了 "Total Loss = Task Loss + reg" 的效果。
+    """
     @staticmethod
     def forward(ctx, reg, *x):
+        """
+        [前向传播]
+        
+        [输入自变量]:
+        1. ctx (Context对象): 
+           - 含义: PyTorch 的上下文管理器。
+           - 作用: 用于在 forward 和 backward 之间传递数据（类似存包处）。
+        2. reg (Tensor): 
+           - 含义: 计算出来的正则化项（如能量消耗 Energy）。
+           - 形状: 标量 (Scalar)。
+           - 目的: 我们希望优化器能最小化这个值。
+        3. *x (Tuple of Tensors): 
+           - 含义: 实际的模型状态（如 Lambda, h）。
+           - 作用: 这是后续网络真正需要的数据。
+
+        [返回值]:
+           - x (Tuple): 原样返回模型状态，丢弃了 reg。
+             这样外部代码（如 Loss 计算函数）就不需要处理多余的 reg 参数了。
+        """
+        # 把 reg 存起来，因为反向传播时需要知道它的形状/设备信息来生成全是 1 的梯度
         ctx.save_for_backward(reg)
         return x
 
     @staticmethod
     def backward(ctx, *grad_x):
+        """
+        [反向传播]
+        
+        [输入自变量]:
+        1. ctx (Context对象): 
+           - 含义: 刚才在 forward 里存东西的地方。
+        2. *grad_x (Tuple of Tensors): 
+           - 含义: 从 Loss 函数传回来的、关于输出 x 的梯度。
+           - 数学含义: d(Final_Loss) / d(x)
+
+        [返回值]:
+           必须返回与 forward 输入参数一一对应的梯度：(对reg的梯度, 对x的梯度...)
+           
+           - 第 1 项: torch.ones_like(reg)
+             - 含义: 赋予 reg 的梯度为 1.0。
+             - 原理: 根据链式法则，如果 L_total = L_task + 1.0 * reg，
+                     那么 d(L_total)/d(reg) = 1.0。
+             - 效果: 告诉前面的层，"reg 越大 Loss 越大"，所以优化器会把 reg 变小。
+             
+           - 第 2 项: *grad_x
+             - 含义: 原封不动地把 x 的梯度传回去。
+             - 效果: 不影响模型主任务的学习。
+        """
         reg, = ctx.saved_variables
         return (torch.ones_like(reg), *grad_x)
 
